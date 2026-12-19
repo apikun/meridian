@@ -7,12 +7,13 @@ change those fields' values, keeping each value's NBT type.
 import json
 import re
 
-try:
-    from . import lab
-    from .parity_fuzz import read_data
-except ImportError:
-    import lab
-    from parity_fuzz import read_data
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from tools import lab
+from tools.parity_fuzz import read_data
 
 # Not summonable alone (a player, a bobber without its owner), gone at once (lightning), or whole fights that
 # break the area (dragon, wither).
@@ -83,8 +84,11 @@ def discover(runner, work):
     for start in range(0, len(entities), 12):
         steps = []
         for i, kind in enumerate(entities[start:start + 12]):
+            nbt = {'NoAI': '1b', 'NoGravity': '1b'}
+            if kind == 'item':
+                nbt['Item'] = '{id:"minecraft:stone",count:1}'
             steps += [{'k': 'summon', 'type': kind, 'at': [1.5 + i, 0, 1.5 + (i % 3) * 5], 'n': i,
-                       'nbt': {'NoAI': '1b', 'NoGravity': '1b'}}, {'k': 'read_entity', 'n': i}]
+                       'nbt': nbt}, {'k': 'read_entity', 'n': i}]
         scenarios.append({'family': 'defaults', 'seed': start, 'steps': steps})
         subjects.append([('entity', kind) for kind in entities[start:start + 12]])
     for start in range(0, len(blocks), 12):
@@ -93,10 +97,12 @@ def discover(runner, work):
             steps += [{'k': 'block', 'block': block, 'at': [1 + i, 0, 8]}, {'k': 'read_block', 'at': [1 + i, 0, 8]}]
         scenarios.append({'family': 'defaults', 'seed': 1000 + start, 'steps': steps})
         subjects.append([('block', block) for block in blocks[start:start + 12]])
+    results = runner.run(scenarios, repeat_vanilla=False)
+    if any('crash' in result for result in results):
+        raise RuntimeError(f'discover: a harness batch crashed; defaults not written; see {work}')
     found = {'entity': {}, 'block': {}}
-    for kinds, result in zip(subjects, runner.run(scenarios)):
-        reads = result.get('reads', [])  # none when the scenario crashed the harness: its subjects stay unknown
-        for (kind, name), (_, vanilla, _) in zip(kinds, reads):
+    for kinds, result in zip(subjects, results, strict=True):
+        for (kind, name), (_, vanilla, _) in zip(kinds, result['reads'], strict=True):
             data = read_data(vanilla)
             if data:
                 found[kind][name] = data[1]
@@ -143,6 +149,7 @@ MOVABLE = {'item': {'Item': '{id:"minecraft:stone",count:1}', 'PickupDelay': '10
            'experience_orb': {'Value': '3s'}, 'arrow': {'pickup': '0b'}, 'snowball': {}, 'villager': {'NoAI': '1b'},
            'slime': {'Size': '1', 'NoAI': '1b'}}
 DROPPED = ['dirt', 'oak_log', 'gravel', 'oak_leaves', 'glass', 'potted_dandelion', 'chest', 'sand']
+BREAK_BLOCK = '/setblock {0} minecraft:air destroy'
 FACINGS = ['north', 'south', 'east', 'west', 'up', 'down']
 
 
@@ -168,7 +175,7 @@ def spawn(rng, seed):
         nbt = {'Items': '[{Slot:0b,id:"minecraft:stone",count:4},{Slot:3b,id:"minecraft:egg",count:16}]'} \
             if block == 'chest' else None
         steps += [{'k': 'block', 'block': block, 'at': c, 'nbt': nbt},
-                  {'k': 'cmd', 'cmd': '/setblock {0} minecraft:air destroy', 'at': [c]}]
+                  {'k': 'cmd', 'cmd': BREAK_BLOCK, 'at': [c]}]
     elif mechanism == 'explode':
         kind = rng.choice(['item', 'armor_stand', 'tnt'])
         steps += [{'k': 'block', 'block': rng.choice(['dirt', 'oak_planks', 'sand']), 'at': [7 + dx, 0, 7 + dz]}
@@ -190,81 +197,12 @@ def spawn(rng, seed):
         if rng.random() < 0.6:
             nbt['Motion'] = rng.choice(POOLS['Motion'])
         steps.append({'k': 'summon', 'type': kind, 'at': [7.5, rng.choice([0, 0.5, 2]), 7.5], 'n': 0, 'nbt': nbt})
-    read = {'k': 'read_near', 'type': kind, 'at': c}
+    read = {'k': 'read_items'} if kind == 'item' else {'k': 'read_near', 'type': kind, 'at': c}
     steps.append(read)
-    if mechanism == 'pulse':
-        # The dispenser fires in the next tick, four ticks after the redstone block: sync both engines' randoms
-        # there again, so the fire draws from one state and not from the ticks since the scenario's sync (#16834).
-        steps.append({'k': 'sync'})
     for _ in range(rng.choice([2, 3, 4])):
         steps += [{'k': 'tick', 'n': 1}, read]
     return {'family': 'spawn', 'seed': seed, 'steps': steps}
 
 
-def shulker(rng, seed):
-    """Shulkers duplicating (a bullet hits one) or shooting (a player stands in reach), read tick by tick.
-
-    `clone`: shulkers of mixed lid, colour, face and health stand close together; a shulker bullet is summoned and `/damage ... mob_projectile by <bullet> from <another shulker>`
-    reaches `Shulker.hurtServer`'s `hitByShulkerBullet`: the teleport, the count of shulkers within 8 blocks, the
-    level's random draw, the baby left behind. `shoot`: one shulker with its AI, the player teleported beside it:
-    the target goal, the attack goal's lid and timer, each bullet's start and flight, read every few ticks.
-    """
-    if rng.random() < 0.6:
-        count = rng.randint(2, 6)
-        steps = []
-        for i in range(count):
-            # Shulker 0 is the one hit: open, so `hitByShulkerBullet` clones it when it can.
-            peek = rng.choice(['30b', '100b']) if i == 0 or rng.random() < 0.5 else '0b'
-            # With its AI: `teleportSomewhere` does nothing for a NoAI shulker, so none would ever clone.
-            nbt = {'PersistenceRequired': '1b', 'Peek': peek,
-                   'AttachFace': '0b' if rng.random() < 0.8 else rng.choice(['1b', '2b', '3b', '4b', '5b'])}
-            if rng.random() < 0.5:
-                nbt['Color'] = f'{rng.randint(0, 15)}b'
-            if i == 0 and rng.random() < 0.2:
-                nbt['Health'] = rng.choice(['3.0f', '14.0f', '29.0f'])
-            at = [6.5 + rng.randint(0, 3), 0, 6.5 + rng.randint(0, 3)] if i else [7.5, 0, 7.5]
-            steps.append({'k': 'summon', 'type': 'shulker', 'at': at, 'n': i, 'nbt': nbt})
-        owner = rng.randint(1, count - 1)
-        live_bullet = rng.random() >= 0.7
-        if not live_bullet:  # the damage of a bullet that never flew, from another shulker
-            steps.append({'k': 'summon', 'type': 'shulker_bullet', 'at': [9.5, 2, 9.5], 'n': 20,
-                          'nbt': {'NoGravity': '1b'}})
-            steps.append({'k': 'cmd', 'at': [], 'uuids': True,
-                          'cmd': f'/damage {uuid_arg(0)} 1 minecraft:mob_projectile by {uuid_arg(20)} from {uuid_arg(owner)}'})
-        else:
-            # Keep the victim attached to the floor and its starting health known. Give the bullet a
-            # downward flight close enough to reach the victim during the observation.
-            steps[0]['nbt'].update(AttachFace='0b', Health='30.0f')
-            for step in steps[1:]:
-                if step['at'] == steps[0]['at']:
-                    step['at'] = [6.5, 0, 6.5]
-            steps.append({'k': 'summon', 'type': 'shulker_bullet', 'at': [7.5, 1.6, 7.5], 'n': 20,
-                          'nbt': {'Owner': '{iu%d}' % owner, 'Target': '{iu0}', 'Steps': '10', 'Dir': '0',
-                                  'Motion': '[0.0d,-0.8d,0.0d]', 'TYD': '-1.0d'}})
-        for _ in range(rng.choice([2, 3, 4])):
-            steps += [{'k': 'tick', 'n': 1},
-                      {'k': 'cmd', 'at': [[7, 0, 7]], 'cmd': '/execute positioned {0} if entity @e[type=shulker,distance=..40]'},
-                      {'k': 'read_near', 'type': 'shulker', 'at': [7, 0, 7]}]
-        if live_bullet:
-            steps.append({'k': 'cmd', 'at': [], 'uuids': True, 'cmd': '/data get entity {u0} Health',
-                          'guard': 'shulker_hit'})
-        steps += [{'k': 'read_entity', 'n': i} for i in range(count)]
-        return {'family': 'shulker', 'seed': seed, 'steps': steps}
-    nbt = {'PersistenceRequired': '1b', 'AttachFace': rng.choice(['0b', '0b', '1b', '2b', '3b', '4b', '5b'])}
-    if rng.random() < 0.3:
-        nbt['Peek'] = rng.choice(['30b', '100b'])
-    dx, dz = rng.choice([(4, 0), (-4, 0), (0, 4), (0, -4), (3, 3), (6, 0), (0, 8)])
-    steps = [{'k': 'summon', 'type': 'shulker', 'at': [7.5, 0, 7.5], 'n': 0, 'nbt': nbt}]
-    for _ in range(rng.choice([4, 5, 6])):
-        steps += [{'k': 'tick', 'n': rng.choice([5, 10, 12])}, {'k': 'read_near', 'type': 'shulker_bullet', 'at': [7, 0, 7]},
-                  {'k': 'read_entity', 'n': 0}]
-    return {'family': 'shulker', 'seed': seed, 'player_at': [7 + dx, 0, 7 + dz], 'steps': steps}
-
-
-def uuid_arg(n):
-    """A fuzz entity's UUID in a command, from the placeholder the renderer fills with the slot (`uuid_text`)."""
-    return '{u%d}' % n
-
-
-FAMILIES = {'persist': persist, 'spawn': spawn, 'shulker': shulker}
+FAMILIES = {'persist': persist, 'spawn': spawn}
 

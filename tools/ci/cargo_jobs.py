@@ -1,4 +1,4 @@
-"""Print how many crates a self-hosted runner builds at once: its CPU quota, bounded by its memory.
+"""Print how many crates a Dyna runner builds at once: its CPU quota, bounded by its memory.
 
 The runner's cgroup (v2, or v1) holds its CPU quota and memory limit. Each concurrent rustc may need
 `--job-mib` of memory. Four stays the floor: the fixed cap these runners used before.
@@ -26,11 +26,29 @@ def read(path: Path) -> str | None:
         return None
 
 
+def physical_memory() -> int:
+    """The machine's memory in bytes: sysconf where the OS has it (Linux, macOS), else Windows' GlobalMemoryStatusEx."""
+    if hasattr(os, "sysconf"):
+        return os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+    import ctypes
+
+    class Status(ctypes.Structure):  # MEMORYSTATUSEX
+        _fields_ = [("dwLength", ctypes.c_uint32), ("dwMemoryLoad", ctypes.c_uint32)] + [
+            (name, ctypes.c_uint64) for name in ("ullTotalPhys", "ullAvailPhys", "ullTotalPageFile",
+                                                 "ullAvailPageFile", "ullTotalVirtual", "ullAvailVirtual",
+                                                 "ullAvailExtendedVirtual")]
+
+    status = Status(dwLength=ctypes.sizeof(Status))
+    if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+        raise OSError("GlobalMemoryStatusEx failed")
+    return status.ullTotalPhys
+
+
 def limits(cgroup: Path) -> tuple[int, int]:
     """The runner's CPUs and memory bytes, from its cgroup (v2, else v1); a host with no limit, or no
     cgroup file at all (a GitHub-hosted job runs in the root cgroup, which has no cpu.max), falls back to
     the machine's own CPUs and memory."""
-    cpus = len(os.sched_getaffinity(0))
+    cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count()
     v2 = read(cgroup / "cpu.max")
     if v2 is not None:
         quota, period = v2.split()
@@ -40,7 +58,7 @@ def limits(cgroup: Path) -> tuple[int, int]:
         quota, period = read(cgroup / "cpu/cpu.cfs_quota_us"), read(cgroup / "cpu/cpu.cfs_period_us")
         if quota is not None and period is not None and int(quota) > 0:
             cpus = max(1, int(quota) // int(period))
-    total = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+    total = physical_memory()
     memory = read(cgroup / "memory.max") or read(cgroup / "memory/memory.limit_in_bytes")
     # cgroup v1 writes "no limit" as a huge number; neither layout can grant more than the machine has.
     if memory is not None and memory != "max":
@@ -49,10 +67,6 @@ def limits(cgroup: Path) -> tuple[int, int]:
 
 
 def jobs(cpus: int, memory: int, job_mib: int) -> int:
-    """The CPU quota bounded by memory, never below the floor. `job_mib` is the memory one
-    concurrent rustc may need, so it must be a positive number of MiB."""
-    if job_mib <= 0:
-        raise ValueError(f"job_mib must be positive, got {job_mib}")
     return max(FLOOR, min(cpus, memory // (job_mib << 20)))
 
 
@@ -71,8 +85,6 @@ if __name__ == "__main__":
     parser.add_argument("--cgroup", type=Path, default=Path("/sys/fs/cgroup"))
     parser.add_argument("--cap", action="store_true", help="apply the answer to every build and test of this job")
     args = parser.parse_args()
-    if args.job_mib <= 0:
-        parser.error(f"--job-mib must be positive, got {args.job_mib}")
     cpus, memory = limits(args.cgroup)
     chosen = jobs(cpus, memory, args.job_mib)
     if args.cap:

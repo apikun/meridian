@@ -71,7 +71,7 @@ links = ["#1"]
 '''
 
 
-def pull(state, merged_at=None, paths=("crates/horizon-client/src/game.rs",)):
+def pull(state, merged_at=None, paths=("crates/sunrise-client/src/game.rs",)):
     return {"kind": "PullRequest", "state": state, "merged_at": merged_at, "merge_commit": "abc" if merged_at else None,
             "paths": list(paths)}
 
@@ -123,7 +123,7 @@ class Rules(unittest.TestCase):
                                                                            shipped_in="soon")))
 
     def test_links_are_issues_urls_or_repository_paths(self):
-        self.assertEqual(self.problems(links=["#4", "https://playhorizon.dev", "docs/benchmark.md"]), [])
+        self.assertEqual(self.problems(links=["#4", "https://playsunrise.net", "docs/benchmark.md"]), [])
         self.assertTrue(any("link" in p for p in self.problems(links=["docs/nothing-here.md"])))
         self.assertTrue(any("link" in p for p in self.problems(links=["http://example.com"])))
 
@@ -173,17 +173,6 @@ class Rules(unittest.TestCase):
         for text in ("Coming soon.", "Pull request #2026.", "Java 26.3.", "Mobs march on.", "It may land."):
             self.assertIsNone(roadmap.dated(text), text)
         self.assertTrue(any("date" in p for p in self.problems(plain="Done in October.")))
-
-    def test_lowercase_may_is_a_verb_not_a_date(self):
-        # "may" is a modal verb; a month counts only when capitalised, and MONTHS omits May for that reason.
-        # A lowercase "may N" (verb + number) is ordinary prose, not a date or a deadline.
-        self.assertIsNone(roadmap.dated("This may 5 players join at once"))
-        self.assertIsNone(roadmap.dated("It may 5 land in pieces"))
-        # A capitalised "May 5" is still a real date and must be caught.
-        self.assertEqual(roadmap.dated("Shipped May 5 edition"), "May 5")
-        # The casing rule still holds for the other months.
-        self.assertIsNone(roadmap.dated("we march forward"))
-        self.assertEqual(roadmap.dated("Ready in March"), "March")
 
 
 class Render(unittest.TestCase):

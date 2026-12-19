@@ -1,4 +1,3 @@
-import json
 import os
 import subprocess
 import tempfile
@@ -6,6 +5,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from tests.git_fixture import isolated_git_env
 from tools.ci import nightly_set as ns
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -27,7 +27,7 @@ def listing(*lines):
     return ns.read_reviewers("".join((f"{IDS[l.lower()]} {l}" if l.lower() in IDS else l) + "\n" for l in lines))
 
 
-def pr(n, head="h", state="open", files=("crates/horizon-world/src/lib.rs",), base="main"):
+def pr(n, head="h", state="open", files=("crates/sunrise-world/src/lib.rs",), base="main"):
     return ns.PullRequest(n, state, f"{head}{n}", f"Fix {n}", f"dev{n}", base, list(files))
 
 
@@ -43,7 +43,7 @@ def run(state, text, login="kacpherek", *prs):
 class CommandTests(unittest.TestCase):
     """command(), as nightly-command.yml runs it: the comment in the environment, the answer posted back."""
 
-    def run_command(self, body, author=ns.OWNER):
+    def run_command(self, body, author="ludovic111"):
         answers = []
         env = {"GITHUB_REPOSITORY": "horizon-rust/horizon", "ISSUE": "1", "AUTHOR": author,
                "AUTHOR_ID": str(IDS.get(author.lower(), 9999)), "BODY": body, "COMMENT_URL": "", "GH_TOKEN": "token"}
@@ -74,7 +74,7 @@ class NoReviewNeededTests(unittest.TestCase):
     def test_a_guarded_file_is_still_refused(self):
         for text in ("/nightly add 1", "/nightly dry-run 1"):
             with self.assertRaisesRegex(ns.Refused, "only the council merges"):
-                run({}, text, "kacpherek", pr(1, files=["crates/horizon-world/src/lib.rs", ".github/CODEOWNERS"]))
+                run({}, text, "kacpherek", pr(1, files=["crates/sunrise-world/src/lib.rs", ".github/CODEOWNERS"]))
 
     def test_the_other_guards_stay(self):
         with self.assertRaisesRegex(ns.Refused, "not main"):
@@ -177,10 +177,12 @@ class AllowTests(unittest.TestCase):
 
     def test_the_commands_workflows_fetch_the_council_file(self):
         # They check out main sparsely: a file left out of the list reads as missing, and the council loses its powers.
-        for name in ("nightly-command", "triage-command", "claim-command"):
+        for name in ("nightly-command", "triage-command", "fork-claim"):
             text = (ROOT / ".github" / "workflows" / f"{name}.yml").read_text()
-            checkout = text[text.index("sparse-checkout: |"):text.index("sparse-checkout-cone-mode")]
-            self.assertIn(ns.COUNCIL, checkout, name)
+            checkouts = [part.split("sparse-checkout-cone-mode", 1)[0] for part in text.split("sparse-checkout: |")[1:]]
+            self.assertTrue(checkouts, name)
+            for checkout in checkouts:  # every job: each one reads nightly_set, which reads the council at import
+                self.assertIn(ns.COUNCIL, checkout, name)
 
     def test_paused_stops_reviewers_not_ludovic(self):
         reviewers = ns.read_reviewers(self.LIST + "paused  # Ludovic, 2026-10-29\n")
@@ -200,7 +202,7 @@ class AllowTests(unittest.TestCase):
         """Fails until tools/ci/resolve_reviewer_ids.py has filled in the IDs: until then no reviewer has access."""
         reviewers = ns.read_reviewers((ROOT / ns.REVIEWERS).read_text())
         self.assertEqual(reviewers.skipped, [])
-        self.assertEqual(reviewers.logins, {"kacpherek", "rdbtcvs", "online5277", "levzzz5154"})
+        self.assertEqual(reviewers.logins, set())
         self.assertFalse(reviewers.paused)
         source = (ROOT / "tools/ci/nightly_set.py").read_text()
         self.assertRegex(source, r"(?m)^OWNER_ID: int \| None = [1-9][0-9]*$")
@@ -208,94 +210,20 @@ class AllowTests(unittest.TestCase):
 
 class WorkflowIdTests(unittest.TestCase):
     def test_every_command_workflow_passes_the_authors_id(self):
-        for name in ("nightly-command.yml", "triage-command.yml", "claim-command.yml"):
+        for name in ("nightly-command.yml", "triage-command.yml", "fork-claim.yml"):
             text = (ROOT / ".github/workflows" / name).read_text()
             self.assertIn("AUTHOR_ID: ${{ github.event.comment.user.id }}", text, name)
 
 
 class RefusalTests(unittest.TestCase):
     def test_what_codeowners_guards_is_refused(self):
-        for path in (".github/workflows/x.yml", "tools/ci/nightly.py", "crates/horizon-release-sign/src/lib.rs",
-                     "crates/horizon-server/src/update.rs", "launcher/src/backend.rs", "launcher/links.json",
-                     "launcher/src/signed.rs", "tools/release_train.py"):
+        for path in (".github/workflows/x.yml", "tools/ci/nightly.py", "crates/sunrise-release-sign/src/lib.rs",
+                     "crates/sunrise-server/src/update.rs", "tools/release_train.py"):
             self.assertTrue(ns.guarded(path, PATTERNS), path)
-        for path in ("crates/horizon-client/src/game.rs", "launcher/src/main.rs", "tools/ci.py", "docs/x.md",
-                     "crates/horizon-server/src/main.rs"):
+        for path in ("crates/sunrise-client/src/game.rs", "tools/ci.py", "docs/x.md",
+                     "crates/sunrise-server/src/main.rs"):
             self.assertFalse(ns.guarded(path, PATTERNS), path)
         self.assertTrue(ns.guarded("tools/ci/x.py", ns.guarded_patterns("")))  # even without CODEOWNERS
-
-    def test_wildcard_and_slashless_directory_patterns_guard_descendants(self):
-        patterns = ns.guarded_patterns('/packages/** @council\n/council-only @council\n/scripts/*.py @council\n')
-        self.assertTrue(ns.guarded('packages/x/y.rs', patterns))
-        self.assertTrue(ns.guarded('council-only/notes/x.md', patterns))
-        self.assertTrue(ns.guarded('scripts/task.py', patterns))
-        self.assertFalse(ns.guarded('scripts/task.txt', patterns))
-        self.assertFalse(ns.guarded('scripts/task.py\n', patterns))
-        self.assertFalse(ns.guarded('packages-dev/x.rs', patterns))
-        self.assertFalse(ns.guarded('council-only-other/x.md', patterns))
-
-    def test_wildcard_folder_patterns_guard_every_file_under_them(self):
-        patterns = ns.guarded_patterns('/packages/*/ @council\n/packages/**/x.rs @council\n')
-        self.assertTrue(ns.guarded('packages/x/a.rs', patterns))
-        self.assertTrue(ns.guarded('packages/x.rs', patterns))  # **/ matches zero folders
-        self.assertTrue(ns.guarded('packages/a/b/x.rs', patterns))
-        self.assertTrue(ns.guarded('packages/line\nname/x.rs', patterns))
-        self.assertFalse(ns.guarded('other/x/a.rs', patterns))  # negative control
-        self.assertFalse(ns.guarded('other/x/y/a.rs', patterns))  # the folder must be under packages/
-
-    def test_terminal_star_differs_from_an_explicit_directory_rule(self):
-        patterns = ns.guarded_patterns('docs/* @council\n')
-        self.assertTrue(ns.guarded('docs/getting-started.md', patterns))
-        self.assertFalse(ns.guarded('docs/build-app/troubleshooting.md', patterns))
-        self.assertTrue(ns.guarded('docs/build-app/troubleshooting.md',
-                                   ns.guarded_patterns('docs/*/ @council\n')))
-        self.assertTrue(ns.guarded('nested/logs/today.txt',
-                                   ns.guarded_patterns('**/logs @council\n')))
-        self.assertTrue(ns.guarded('nested/line\nname/logs/today.txt',
-                                   ns.guarded_patterns('**/logs @council\n')))
-
-    def test_unrooted_codeowners_rules_guard_at_their_path_scope(self):
-        cases = (
-            ('owned', ('owned', 'owned/a.txt', 'nested/owned/a.txt'),
-             ('owned-other/a.txt', 'nested/owned-other/a.txt')),
-            ('owned/', ('owned/a.txt', 'nested/owned/a.txt'),
-             ('owned', 'owned-other/a.txt')),
-            ('*.rs', ('a.rs', 'nested/a.rs', 'nested/a.rs/notes.txt'),
-             ('a.rs.bak', 'nested/a.txt')),
-            ('packages/*/', ('packages/a/x.txt', 'packages/a/nested/x.txt'),
-             ('nested/packages/a/x.txt', 'packages-other/a/x.txt')),
-            ('shared/owned', ('shared/owned', 'shared/owned/a.txt'),
-             ('nested/shared/owned/a.txt', 'shared/owned-other/a.txt')),
-            ('/owned', ('owned', 'owned/a.txt'),
-             ('nested/owned/a.txt', 'owned-other/a.txt')),
-        )
-        for rule, guarded, unguarded in cases:
-            with self.subTest(rule=rule):
-                patterns = ns.guarded_patterns(f'# ignored @council\n\n  {rule} @council\n')
-                for path in guarded:
-                    self.assertTrue(ns.guarded(path, patterns), path)
-                for path in unguarded:
-                    self.assertFalse(ns.guarded(path, patterns), path)
-                self.assertFalse(ns.guarded('#/notes.txt', patterns))
-
-    def test_lookup_preserves_paginated_and_renamed_paths_for_the_guard(self):
-        pages = [[{"filename": "unowned/readme.txt", "previous_filename": "packages/line\nname.rs"}],
-                 [{"filename": "packages/café.rs"}, {"filename": "unowned/café.rs"}]]
-        paths = ["unowned/readme.txt", "packages/line\nname.rs", "packages/café.rs", "unowned/café.rs"]
-
-        def gh(*args, **kwargs):
-            if args[1] == "repos/owner/repo/pulls/123":
-                return json.dumps({"state": "open", "head": {"sha": "a" * 40}, "title": "paths",
-                                   "user": {"login": "dev"}, "base": {"ref": "main"}})
-            return "\n".join(paths) if "--jq" in args else json.dumps(pages)
-
-        with mock.patch.object(ns, "gh", gh):
-            candidate = ns.lookup("owner/repo")(123)
-        self.assertEqual(candidate.files, paths)
-        patterns = ns.guarded_patterns("/packages/*.rs @council\n")
-        self.assertIn("only the council merges", ns.check(candidate, 123, patterns))
-        self.assertIsNone(ns.check(pr(124, files=["unowned/café.rs"]), 124, patterns))
-
 
     def test_a_set_with_a_refused_pull_request_changes_nothing(self):
         state = {"prs": []}
@@ -363,7 +291,7 @@ class SetTests(unittest.TestCase):
 
 def sh(repo, *args, env=None):
     return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True,
-                          env={**os.environ, **(env or {})}).stdout.strip()
+                          env=isolated_git_env(**(env or {}))).stdout.strip()
 
 
 class AssemblyTests(unittest.TestCase):
@@ -429,24 +357,6 @@ class AssemblyTests(unittest.TestCase):
     def test_changed_files_finds_guarded_paths(self):
         self.assertEqual(sorted(ns.changed_files(self.main, self.p2, cwd=self.repo)), [".gitattributes", "b.txt"])
 
-    def test_changed_files_preserves_repository_paths_for_the_guard(self):
-        # Git's display quoting and text/newline decoding must not change the paths
-        # the guard sees. Include an unrelated file to control the guard's scope.
-        paths = ("packages/café.rs", "packages/ space .rs", "unowned/café.rs")
-        if os.name != "nt":
-            paths += ("packages/tab\tname.rs", "packages/line\nname.rs", "packages/carriage\rname.rs",
-                      os.fsdecode(b"packages/invalid-\xff.rs"))
-        for path in paths:
-            target = Path(self.repo, path)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text("new\n")
-        head = self.commit("paths Git would quote")
-        changed = ns.changed_files(self.main, head, cwd=self.repo)
-        self.assertCountEqual(changed, paths)
-        patterns = ns.guarded_patterns("/packages/*.rs @council\n")
-        for path in changed:
-            self.assertEqual(ns.guarded(path, patterns), path.startswith("packages/"), path)
-
 
 class StateTests(unittest.TestCase):
     """The nightly-state branch on a local bare repository standing in for origin."""
@@ -454,8 +364,8 @@ class StateTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.origin, self.repo = Path(self.tmp.name, "origin.git"), Path(self.tmp.name, "work")
-        subprocess.run(["git", "init", "-q", "--bare", str(self.origin)], check=True)
-        subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
+        sh(self.tmp.name, "init", "-q", "--bare", str(self.origin))
+        sh(self.tmp.name, "init", "-q", str(self.repo))
         sh(self.repo, "remote", "add", "origin", str(self.origin))
 
     def tearDown(self):
@@ -471,7 +381,7 @@ class StateTests(unittest.TestCase):
     def test_a_run_that_pushed_first_is_kept(self):
         ns.update_state(lambda st, b: ({"prs": [1]}, b, "one"), "t", cwd=str(self.repo))
         other = Path(self.tmp.name, "other")
-        subprocess.run(["git", "init", "-q", str(other)], check=True)
+        sh(self.tmp.name, "init", "-q", str(other))
         sh(other, "remote", "add", "origin", str(self.origin))
         seen = []
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Knockback on a dedicated server, against vanilla's, seen by vanilla clients.
 
-A vanilla dedicated server and Horizon's (`horizon-client --dedicated --nogui`) each serve a copy of one flat
+A vanilla dedicated server and Sunrise's (`sunrise-client --dedicated --nogui`) each serve a copy of one flat
 world vanilla generated first, in survival on Normal, with Alice and Bob as operators. KnockbackClient, two
 players made of vanilla's protocol code, joins them both and runs one script on each:
 
@@ -21,14 +21,14 @@ players made of vanilla's protocol code, joins them both and runs one script on 
   velocity, before the server's next travel tick reduces it.
 
 The script waits on the server, not on the wall: `ticks N` is N ticks of its game clock (with a `sync` round trip
-before and after, so each client holds what the server sent), `tickstep` is one `/tick step` that has run, `frozen`
-a frozen game that has stopped, `hit` a hit that has landed (a frozen server still ticks its players, so a hit
-lands in Alice's next tick), and `blast` a right click whose blast has moved a given entity (test_bed_explosion_parity).
-A server that stalls under load gets the same ticks as an idle one.
+before and after, so each client holds what the server sent), `tickstep [N]` runs one or N ticks while frozen,
+`frozen` waits for a frozen game to stop, and `hit` waits for a hit to land (a frozen server still ticks its
+players, so a hit lands in Alice's next tick). A server that stalls under load gets the same ticks as an idle one.
 
-Each case is compared on its own. KNOWN lists the cases Horizon still gets wrong and why; one that matches
+Each case is compared on its own. KNOWN lists the cases Sunrise still gets wrong and why; one that matches
 again is reported, and should leave the list.
 """
+import json
 import os
 from pathlib import Path
 import platform
@@ -38,16 +38,11 @@ import subprocess
 import sys
 import time
 
-try:
-    from . import fast_bins, lab, test_rust_parity as base
-    from .test_dedicated_server_parity import Server, free_port, game_time, wait_ticks
-    from .test_locator_bar_parity import ClientOutput, generate_world, ops_json
-except ImportError:
-    import fast_bins
-    import lab
-    import test_rust_parity as base
-    from test_dedicated_server_parity import Server, free_port, game_time, wait_ticks
-    from test_locator_bar_parity import ClientOutput, generate_world, ops_json
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from tools import lab, test_rust_parity as base
+from tools.test_dedicated_server_parity import Server, free_port, game_time, wait_ticks
+from tools.test_locator_bar_parity import generate_world, ops_json
 
 NAME = 'server-knockback-parity'
 PLAYERS = ('Alice', 'Bob')
@@ -65,7 +60,7 @@ PROPERTIES = {
     'max-players': '5',
     'pause-when-empty-seconds': '-1',
 }
-# Cases Horizon still gets wrong, and why.
+# Cases Sunrise still gets wrong, and why.
 KNOWN = {
 }
 
@@ -239,12 +234,6 @@ SETUP = ['cmd Alice gamerule spawn_mobs false', 'cmd Alice gamerule spawn_monste
          f'cmd Alice tp Alice {A[0]} {A[1]} {A[2]} -90 0', f'cmd Alice tp Bob {V[0]} {V[1]} {V[2]} 90 0', 'ticks 40']
 
 
-def age_of(text):
-    """The number in a `/data get ... Age` reply (`60`, `4500s`)."""
-    digits = ''.join(c for c in text.split(':')[-1] if c.isdigit())
-    return int(digits) if digits else 0
-
-
 def server_data(server, selector, path, timeout=120):
     """An entity's data, asked from the console (its reply stays in the server's log, out of the clients')."""
     deadline = time.time() + timeout
@@ -256,43 +245,6 @@ def server_data(server, selector, path, timeout=120):
                 return line.split('data: ', 1)[-1]
         time.sleep(0.02)
     raise AssertionError(f'{server.log_path.name}: no entity data in {timeout} s')
-
-
-TICK_STATUS = re.compile(r'The game is (frozen|running)')
-# Seconds a client may take to acknowledge a `sync`: KnockbackClient gives up on a server reply after 30 s and
-# acknowledges anyway, so a client that is silent for longer has stopped.
-SYNC_TIMEOUT = 60
-
-
-def left(deadline, what):
-    """The seconds left before `deadline`, or the failure `what` once there are none."""
-    remaining = deadline - time.time()
-    if remaining <= 0:
-        raise AssertionError(what)
-    return remaining
-
-
-def frozen(server, timeout=60):
-    """Waits until the server reports ticking frozen (`/tick query`) and its game clock stands still across four
-    ticks' time, and returns that clock. Two equal clock reads alone can fall inside one live tick."""
-    deadline = time.time() + timeout
-    failure = f'{server.log_path.name}: ticking was not reported frozen with a still clock in {timeout} s'
-    while True:
-        start = len(server.lines)
-        server.console('tick query')
-        status = None
-        while status is None:
-            status = next((m.group(1) for line in server.lines[start:] if (m := TICK_STATUS.search(line))), None)
-            if status is None:
-                left(deadline, failure)
-                time.sleep(0.02)
-        if status == 'frozen':
-            clock = game_time(server, left(deadline, failure))
-            time.sleep(0.2)
-            if game_time(server, left(deadline, failure)) == clock:
-                return clock
-        left(deadline, failure)
-        time.sleep(0.05)
 
 
 def server_dir(directory, world):
@@ -310,7 +262,7 @@ def server_dir(directory, world):
     return port
 
 
-def run_side(label, server_command, client_command, build, world):
+def run_side(label, server_command, client_command, build, world, cases, *, tracking=False):
     directory = build / label
     port = server_dir(directory, world)
     out = build / f'{label}.txt'
@@ -319,10 +271,10 @@ def run_side(label, server_command, client_command, build, world):
     try:
         server.wait_for(r'Done \(')
         with (build / f'{label}-client.log').open('w') as log:
-            client = subprocess.Popen([*map(str, client_command), '127.0.0.1', str(port), str(out)],
+            client = subprocess.Popen([*map(str, client_command), '127.0.0.1', str(port), str(out),
+                                       *(['tracking'] if tracking else [])],
                                       cwd=lab.ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                       stderr=subprocess.STDOUT, text=True)
-            output = ClientOutput(client, log, f'{label} (see {build}/{label}-client.log)')
 
             def sync():
                 """Every script line sent so far has run, and each client holds what its server sent before."""
@@ -330,7 +282,10 @@ def run_side(label, server_command, client_command, build, world):
                     client.stdin.write(f'sync {name}\n')
                 client.stdin.flush()
                 for name in PLAYERS:
-                    output.expect(f'synced {name}', SYNC_TIMEOUT)
+                    while (reply := client.stdout.readline()) != f'synced {name}\n':
+                        if not reply:
+                            raise AssertionError(f'{label}: the client exited (see {build}/{label}-client.log)')
+                        log.write(reply)
 
             def send(line):
                 """A script line for the client, or one of ours: the waits are on the server's game clock, not the
@@ -342,64 +297,48 @@ def run_side(label, server_command, client_command, build, world):
                     sync()
                     wait_ticks(server, int(line.split()[1]))
                     sync()
-                elif word == 'frozen':
+                elif word == 'present':
                     sync()
-                    frozen(server)
+                    kind = line.split()[1]
+                    server_data(server, f'@e[type=minecraft:{kind},limit=1]', 'Pos')
+                elif word == 'frozen':
+                    # The tick in flight when ticking was frozen has finished: the clock reads the same twice.
+                    sync()
+                    while game_time(server) != game_time(server):
+                        pass
                 elif word == 'hit':
                     # Alice hits the mob. A frozen server still ticks its players, and the hit lands in Alice's
                     # next tick, not when the packet arrives: the mob's motion says when it has.
                     sync()
-                    mob = f'@e[type=minecraft:{line.split()[1]},limit=1]'
+                    kind = line.split()[1]
+                    mob = f'@e[type=minecraft:{kind},limit=1]'
                     before = server_data(server, mob, 'Motion')
-                    client.stdin.write(f'attack Alice {line.split()[1]}\n')
+                    client.stdin.write(f'attack Alice {kind}\n')
                     client.stdin.flush()
-                    while server_data(server, mob, 'Motion') == before:
-                        time.sleep(0.05)
-                    sync()
-                elif word == 'blast':
-                    # `blast X Y Z SELECTOR`: Alice right-clicks the block's top, and the wait ends once the blast
-                    # has moved the selected entity. Like a hit, a frozen server may apply the click in Alice's
-                    # next tick, not when the packet arrives.
-                    sync()
-                    x, y, z, selector = line.split()[1:5]
-                    deadline = time.time() + 30
-                    failure = f'{server.log_path.name}: the click on {x} {y} {z} did not move {selector} in 30 s'
-                    try:
-                        before = server_data(server, selector, 'Motion', timeout=left(deadline, failure))
-                        client.stdin.write(f'useblock Alice {x} {y} {z}\n')
-                        client.stdin.flush()
-                        while True:
-                            motion = server_data(server, selector, 'Motion', timeout=left(deadline, failure))
-                            left(deadline, failure)  # a reply after the deadline is no success
-                            if motion != before:
-                                break
-                            time.sleep(0.05)
-                    except AssertionError as error:
-                        raise AssertionError(f'{failure} ({error})') from None
-                    sync()
-                elif word == 'waitage':
-                    # Hold until an entity's `Age` has reached N. A value that
-                    # decays with the entity's own ticks (a blast's push on an
-                    # item) then belongs to a known age on both servers, whose
-                    # game clocks need not advance together between commands.
-                    # The console's own round trip can be two ticks, so the wait
-                    # is `>=` and the age is carried beside the value it pins.
-                    sync()
-                    selector, age = line.split()[1], int(line.split()[2])
-                    deadline = time.time() + 120
-                    while age_of(server_data(server, selector, 'Age')) < age:
-                        if time.time() > deadline:
-                            raise AssertionError(f'{server.log_path.name}: {selector} never reached Age {age}')
+                    # Use the same console-observation deadline as tickstep and server_data.
+                    deadline = time.monotonic() + 120
+                    while True:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise AssertionError(f'{label}: hitting {kind} did not change its motion')
+                        if server_data(server, mob, 'Motion', timeout=remaining) != before:
+                            break
                         time.sleep(0.05)
                     sync()
                 elif word == 'tickstep':
-                    # `/tick step 1` answers at once and the tick runs after: the clock says when it has.
+                    # The command replies before the steps run. Wait for all of them before sampling.
                     sync()
-                    before = game_time(server)
-                    client.stdin.write('cmd Alice tick step 1\n')
+                    count = int(line.partition(' ')[2] or '1')
+                    end = game_time(server) + count
+                    client.stdin.write(f'cmd Alice tick step {count}\n')
                     client.stdin.flush()
-                    while game_time(server) == before:
+                    deadline = time.monotonic() + 120
+                    while (now := game_time(server, max(1, deadline - time.monotonic()))) < end:
+                        if time.monotonic() >= deadline:
+                            raise AssertionError(f'{label}: game time did not reach {end} after tick step {count}')
                         time.sleep(0.05)
+                    if now != end:
+                        raise AssertionError(f'{label}: game time advanced past {end} after tick step {count}: {now}')
                     sync()
                 elif word == 'takeoff-hit':
                     sync()
@@ -426,15 +365,13 @@ def run_side(label, server_command, client_command, build, world):
                     wait_ticks(server, 40)
                 for line in SETUP:
                     send(line)
-                for case, lines in CASES.items():
+                for case, lines in cases.items():
                     send(f'step {case}')
                     for line in lines:
                         send(line)
                     send('ticks 10')
                 send('end')
-                client.stdin.close()
-                output.drain(60)
-                client.wait(timeout=10)
+                log.write(client.communicate(timeout=60)[0])
             finally:
                 if client.poll() is None:
                     client.kill()
@@ -468,39 +405,47 @@ def compared(lines):
     return cases
 
 
+def harness_commands(lock, jars, libraries, build, sunrise_binary=None):
+    oracle = lab.ROOT / 'mods/sunrise/src/test/java/dev/sunriselab/parity/KnockbackClient.java'
+    classes = build / 'classes'
+    shutil.rmtree(classes, ignore_errors=True)
+    classes.mkdir()
+    dependencies = os.pathsep.join(map(str, [jars['server'], *libraries]))
+    subprocess.run(['javac', '--release', str(lock['minecraft']['java_major']), '-proc:none', '-nowarn', '-sourcepath',
+                    lab.ROOT / 'mods/sunrise/src/test/java', '-cp', dependencies, '-d', classes, oracle],
+                   cwd=lab.ROOT, check=True, capture_output=True)
+    if sunrise_binary:
+        binary = sunrise_binary.resolve(strict=True)
+    else:
+        subprocess.run(['cargo', 'build', '--profile', 'fast', '-p', 'sunrise-game', '--bin', 'sunrise-client',
+                        *lab.VANILLA_GAME],
+                       cwd=lab.ROOT, check=True, capture_output=True)
+        metadata = json.loads(subprocess.check_output(['cargo', 'metadata', '--no-deps', '--format-version', '1'],
+                                                       cwd=lab.ROOT, text=True))
+        binary = Path(metadata['target_directory']) / 'fast' / ('sunrise-client.exe' if os.name == 'nt' else 'sunrise-client')
+    vanilla_server = ['java', '-Xmx2g', '-Duser.timezone=UTC', '-cp', dependencies, 'net.minecraft.server.Main', 'nogui']
+    sunrise_server = [binary, '--resources', lab.RESOURCES, '--dedicated', '--nogui']
+    client = ['java', '-Xmx1g', '-cp', str(classes) + os.pathsep + dependencies, 'dev.sunriselab.parity.KnockbackClient']
+
+    return vanilla_server, sunrise_server, client
+
+
 def main():
     lock, jars, libraries = base.verify_artifacts()
     build = lab.LOCAL / NAME
     build.mkdir(parents=True, exist_ok=True)
     report = build / 'report.json'
     report.unlink(missing_ok=True)
-    oracle = lab.ROOT / 'mods/horizon/src/test/java/dev/horizonlab/parity/KnockbackClient.java'
-    classes = build / 'classes'
-    shutil.rmtree(classes, ignore_errors=True)
-    classes.mkdir()
-    dependencies = os.pathsep.join(map(str, [jars['server'], *libraries]))
-    subprocess.run(['javac', '--release', str(lock['minecraft']['java_major']), '-proc:none', '-nowarn', '-sourcepath',
-                    lab.ROOT / 'mods/horizon/src/test/java', '-cp', dependencies, '-d', classes, oracle],
-                   cwd=lab.ROOT, check=True, capture_output=True)
-    subprocess.run(fast_bins.command('horizon-client'), cwd=lab.ROOT,
-                   check=True, capture_output=True)
-    import json
-    metadata = json.loads(subprocess.check_output(['cargo', 'metadata', '--no-deps', '--format-version', '1'],
-                                                  cwd=lab.ROOT, text=True))
-    binary = Path(metadata['target_directory']) / 'fast' / ('horizon-client.exe' if os.name == 'nt' else 'horizon-client')
-    vanilla_server = ['java', '-Xmx2g', '-Duser.timezone=UTC', '-cp', dependencies, 'net.minecraft.server.Main', 'nogui']
-    horizon_server = [binary, '--resources', lab.LOCAL / 'horizon-client/26.3', '--dedicated', '--nogui']
-    client = ['java', '-Xmx1g', '-cp', str(classes) + os.pathsep + dependencies, 'dev.horizonlab.parity.KnockbackClient']
-
+    vanilla_server, sunrise_server, client = harness_commands(lock, jars, libraries, build)
     world = generate_world(vanilla_server, build)
-    vanilla = compared(run_side('vanilla', vanilla_server, client, build, world))
+    vanilla = compared(run_side('vanilla', vanilla_server, client, build, world, CASES))
     takeoff = [line for line in vanilla.get('pvp-takeoff', []) if line.startswith('Alice motion self ')]
     if len(takeoff) != 1 or not 0.4 < float(takeoff[0].split()[4]) < 0.43:
         raise AssertionError(f'pvp-takeoff: vanilla did not hit after the jump and before travel: {takeoff}')
-    horizon = compared(run_side('horizon', horizon_server, client, build, world))
+    sunrise = compared(run_side('sunrise', sunrise_server, client, build, world, CASES))
     differ, fixed = [], []
     for case in CASES:
-        want, got = vanilla.get(case, []), horizon.get(case, [])
+        want, got = vanilla.get(case, []), sunrise.get(case, [])
         if case not in vanilla or any(' error ' in f' {l} ' or 'disconnected' in l for l in want):
             raise AssertionError(f'{case}: vanilla recorded nothing or failed: {want}')
         if want == got:
@@ -510,16 +455,16 @@ def main():
         if case in KNOWN:
             continue
         import difflib
-        differ.append(f'{case}:\n' + '\n'.join(difflib.unified_diff(want, got, 'vanilla', 'horizon', n=1, lineterm='')))
+        differ.append(f'{case}:\n' + '\n'.join(difflib.unified_diff(want, got, 'vanilla', 'sunrise', n=1, lineterm='')))
     if fixed:
         print('matching vanilla now, take them out of KNOWN: ' + ', '.join(fixed))
     if differ:
-        raise AssertionError(f'{len(differ)} cases differ (see {build}/vanilla.txt and horizon.txt):\n'
+        raise AssertionError(f'{len(differ)} cases differ (see {build}/vanilla.txt and sunrise.txt):\n'
                              + '\n'.join(differ)[:8000])
     lab.write_json(report, dict(
         schema=1, minecraft=lock['minecraft']['version'], platform=platform.platform(),
         java=subprocess.check_output(['java', '--version'], text=True).splitlines()[0],
-        cases=len(CASES), known=sorted(KNOWN), output_sha256=lab.digest(build / 'horizon.txt', 'sha256'),
+        cases=len(CASES), known=sorted(KNOWN), output_sha256=lab.digest(build / 'sunrise.txt', 'sha256'),
         scope='Knockback on a dedicated server, as two vanilla-codec players get it: a player hitting a cow and '
               'a zombie (plain, sprinting, Knockback II, critical, in the air; the mob\'s motion and path over 20 '
               'ticks), a player hitting a player (the same, a raised shield, netherite, two hits, a mace smash; '

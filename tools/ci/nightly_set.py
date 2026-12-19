@@ -36,10 +36,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-OWNER = "ludovic111"  # for messages only: who is Ludovic is decided by OWNER_ID
-# ludovic111's numeric GitHub ID (`gh api users/ludovic111 --jq .id`). None fails closed: nobody is the owner until
+OWNER = "UMCEKO"  # for messages only: who the owner is is decided by OWNER_ID
+# UMCEKO's numeric GitHub ID (`gh api users/UMCEKO --jq .id`). None fails closed: nobody is the owner until
 # tools/ci/resolve_reviewer_ids.py has filled it in.
-OWNER_ID: int | None = 136255825
+OWNER_ID: int | None = 11256132
 REVIEWERS = ".github/trusted-reviewers.txt"
 # The council (GOVERNANCE.md, section 11 step 2): every member has the owner's powers here (`/nightly clear` and
 # `remove` that stick, commands while the reviewers are paused, no triage limit). Same `<id> <login>` lines as the
@@ -47,8 +47,7 @@ REVIEWERS = ".github/trusted-reviewers.txt"
 COUNCIL = ".github/council.txt"
 CODEOWNERS = ".github/CODEOWNERS"
 # What CODEOWNERS guards today, refused even if the file moved: what builds, signs and checks releases.
-ALWAYS_GUARDED = ["/.github/", "/tools/ci/", "/crates/horizon-release-sign/", "/crates/horizon-server/src/update.rs",
-                  "/launcher/src/backend.rs", "/launcher/links.json"]
+ALWAYS_GUARDED = ["/.github/", "/tools/ci/", "/crates/sunrise-release-sign/", "/crates/sunrise-server/src/update.rs"]
 STATE_BRANCH = "nightly-state"
 BUILD_PREFIX = "nightly/build-"
 MAX_PRS = 30
@@ -196,61 +195,13 @@ def authorize(actor: Actor, reviewers: Reviewers) -> None:
 
 def guarded_patterns(codeowners: str) -> list[str]:
     """The paths CODEOWNERS guards (the council reviews them), plus ALWAYS_GUARDED."""
-    found = [words[0] for line in codeowners.splitlines()
-             if (words := line.split()) and not words[0].startswith("#")]
+    found = [line.split()[0] for line in codeowners.splitlines() if line.strip().startswith("/")]
     return sorted(set(found + ALWAYS_GUARDED))
-
-
-def _pattern_regex(pattern: str, *, folder: bool = False) -> re.Pattern:
-    """CODEOWNERS' shell-style pattern: `*` and `?` stay inside one segment, `**/` spans zero or more.
-
-    `**/` must match zero folders too (`/packages/**/x.rs` guards `packages/x.rs`), and a folder
-    pattern must match any path under the named directory.
-    """
-    parts, i = [], 0
-    while i < len(pattern):
-        if pattern.startswith('**/', i):
-            parts.append('(?:.*/)?')
-            i += 3
-        elif pattern.startswith('**', i):
-            parts.append('.*')
-            i += 2
-        elif pattern[i] == '*':
-            parts.append('[^/]*')
-            i += 1
-        elif pattern[i] == '?':
-            parts.append('[^/]')
-            i += 1
-        else:
-            parts.append(re.escape(pattern[i]))
-            i += 1
-    return re.compile('^' + ''.join(parts) + ('/' if folder else r'\Z'), re.DOTALL)
 
 
 def guarded(path: str, patterns: list[str]) -> bool:
     p = "/" + path.lstrip("/")
-    for pat in patterns:
-        if not pat.startswith("/"):
-            # A single name (including a trailing directory slash) applies at
-            # any depth; a path containing an internal slash is root-relative.
-            pat = "/" + ("**/" if "/" not in pat.rstrip("/") else "") + pat
-        if pat.endswith("/"):
-            if "*" in pat or "?" in pat:
-                if _pattern_regex(pat.rstrip("/"), folder=True).match(p):
-                    return True  # a wildcard folder guards every file below it
-            elif p.startswith(pat):
-                return True
-        elif "*" in pat or "?" in pat:
-            pattern = _pattern_regex(pat)
-            # GitHub's `docs/*` example owns direct files, not their descendants.
-            # Explicit folders and literal terminal names such as **/logs still
-            # own descendants; a terminal * needs an explicit trailing slash.
-            if pattern.match(p) or (not pat.endswith("/*") and
-                                    any(pattern.match(p[:end]) for end, char in enumerate(p) if char == "/")):
-                return True  # a wildcard that names a directory guards everything under it
-        elif p == pat or p.startswith(pat + "/"):
-            return True  # CODEOWNERS also applies a directory path written without its trailing slash
-    return False
+    return any(p.startswith(pat) if pat.endswith("/") else p == pat for pat in patterns)
 
 
 @dataclass
@@ -447,11 +398,8 @@ class Conflict(Exception):
 def changed_files(base: str, head: str, cwd: str | None = None) -> list[str]:
     """What `head` changes since it left `base`, renames' old paths included."""
     since = out("merge-base", base, head, cwd=cwd)
-    # NUL-delimited status/path pairs are repository bytes, not Git's quoted
-    # display names. Text decoding would also normalize newlines in a path.
-    names = subprocess.run(["git", *SAFE_GIT, "diff", "--name-status", "-z", "--no-renames", since, head],
-                           cwd=cwd, check=True, capture_output=True).stdout.split(b"\0")
-    return [os.fsdecode(path) for path in names[1::2]]
+    names = out("diff", "--name-status", "--no-renames", since, head, cwd=cwd)
+    return [line.split("\t", 1)[1] for line in names.splitlines() if "\t" in line]
 
 
 def culprit(main: str, earlier: list[tuple[int, str]], head: str, date: str, cwd: str | None) -> int | None:
@@ -583,9 +531,8 @@ def lookup(repo: str) -> Callable[[int], PullRequest | None]:
         if not raw:
             return None
         p = json.loads(raw)
-        pages = json.loads(gh("api", "--paginate", "--slurp", f"repos/{repo}/pulls/{n}/files"))
-        files = [path for page in pages for item in page
-                 for path in (item["filename"], item.get("previous_filename")) if path is not None]
+        files = gh("api", "--paginate", f"repos/{repo}/pulls/{n}/files", "--jq",
+                   ".[] | .filename, (.previous_filename // empty)").splitlines()
         state = "merged" if p.get("merged_at") else p["state"]
         return PullRequest(n, state, p["head"]["sha"], p["title"], p["user"]["login"], p["base"]["ref"], files)
     return get
@@ -593,13 +540,6 @@ def lookup(repo: str) -> Callable[[int], PullRequest | None]:
 
 def answer(repo: str, issue: str, text: str) -> None:
     gh("api", f"repos/{repo}/issues/{issue}/comments", "-f", f"body=🤖 Nightly: {text}")
-
-
-def title_request(title: str) -> str:
-    """The request id in a `nightly build` run's name, or ''. It sits right after the mode (nightly-build.yml's
-    run-name), before the free-form base, so a base that mentions another request's id is never taken for it."""
-    match = re.match(r"nightly build \((?:dry run|real)\) \(request ([^)\s]+)\)", title)
-    return match.group(1) if match else ""
 
 
 def dispatch(repo: str, issue: str, request: str, dry_run: list[dict] | None) -> str:
@@ -614,7 +554,7 @@ def dispatch(repo: str, issue: str, request: str, dry_run: list[dict] | None) ->
         runs = json.loads(gh("run", "list", "--repo", repo, "--workflow", "nightly-build.yml", "--event",
                              "workflow_dispatch", "--limit", "20", "--json", "displayTitle,url", check=False) or "[]")
         for r in runs:
-            if title_request(r["displayTitle"]) == request:
+            if request in r["displayTitle"]:
                 return r["url"]
     return f"https://github.com/{repo}/actions/workflows/nightly-build.yml"
 

@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""verify-tree's guard of the unit tier: a test that starts a child process is a daily test.
+"""verify-static's guard of the unit tier: a test that starts a child process is a daily test.
 
 Fails naming every `#[test]` function that is not `#[ignore]`d and starts a process, directly or through a helper
 function of the same file. A function starts one when its body:
 - runs a built `Command`: `.spawn()` (a thread's `spawn` takes its closure, so an empty one is a process's), or
   `.output()` / `.status()` in a file that names `Command` and a body that builds one (`Command`, `.arg(`, `.args(`,
   `.env(`, `.current_dir(`), as other types have methods of those two names (a status effect's `.status()`);
-- calls a helper listed in tools/ci/process-spawns.txt (one file: a helper in another file or package that starts a
+- calls a helper listed in tools/ci/process-spawns.txt or in a file of tools/ci/process-spawns/ (one file: a helper in another file or package that starts a
   process; a `use ... as` alias of one counts too);
 - calls a function of the same file that starts one (bare, `self.`, `Self::`, `super::` or `Type::`), until nothing
   changes.
-Starting a process on a loaded machine can take ten times its measured time (cargo-horizon-mod's internals test:
+Starting a process on a loaded machine can take ten times its measured time (cargo-sunrise-mod's internals test:
 0.5 s measured, 5.47 s on the runner), so the daily run, not `verify`, runs these tests. Move one with
 `#[ignore = "daily"]` and its row, `python3 tools/ci/move_to_daily.py apply LIST`, reason `child-process`.
 
@@ -37,23 +37,23 @@ SPAWNS = Path(__file__).with_name("process-spawns.txt")
 SPAWN = re.compile(r"\.\s*spawn\s*\(\s*\)")
 FINISH = re.compile(r"\.\s*(?:output|status)\s*\(\s*\)")
 BUILDS = re.compile(r"\bCommand\b|\.\s*(?:args?|env|current_dir)\s*\(")
-COMMAND = re.compile(r"\bCommand\b")
 # Kept unblanked by rust_tests.functions(keep=...), so `#[cfg(target_os = "windows")]` is seen.
 WINDOWS = frozenset({"windows"})
 WINDOWS_ONLY = re.compile(r"#\s*\[\s*cfg\s*\(\s*(?:windows|target_os\s*=\s*\"windows\")\s*\)\s*\]")
-# The crates/horizon-client tree also builds horizon-client-lib (its [lib] path reaches into it).
-SHARED = {"crates/horizon-client": ("horizon-client", "horizon-client-lib")}
+# The crates/sunrise-client tree also builds sunrise-client-lib (its [lib] path reaches into it).
+SHARED = {"crates/sunrise-client": ("sunrise-client", "sunrise-client-lib")}
 
 
 def spawn_names(path=SPAWNS):
-    """The listed process-starting helpers (`Type::function`, `module::function` or `function`); `#` starts a
-    comment."""
+    """The listed process-starting helpers (`Type::function`, `module::function` or `function`) of `path` and of the
+    sorted `*.txt` files in the folder beside it with the same stem (`process-spawns/`); `#` starts a comment."""
     names = []
-    for number, line in enumerate(path.read_text().splitlines(), 1):
-        entry = line.split("#", 1)[0].strip()
-        if entry and not re.fullmatch(r"(?:[A-Za-z_]\w*::)*[A-Za-z_]\w*", entry):
-            sys.exit(f"{path.name}:{number}: expected a function name or `Type::function`, found {entry!r}")
-        names += [entry] if entry else []
+    for source in [path, *sorted(path.with_suffix("").glob("*.txt"))]:
+        for number, line in enumerate(source.read_text().splitlines(), 1):
+            entry = line.split("#", 1)[0].strip()
+            if entry and not re.fullmatch(r"(?:[A-Za-z_]\w*::)*[A-Za-z_]\w*", entry):
+                sys.exit(f"{source.name}:{number}: expected a function name or `Type::function`, found {entry!r}")
+            names += [entry] if entry else []
     return names
 
 
@@ -69,9 +69,7 @@ def offenders_in(source, listed):
     # A listed helper imported under another name (`use crate::leases::isolated_test as isolated;`) is listed too.
     names = [*listed, *(alias for name in listed
                         for alias in re.findall(rf"\b{re.escape(name.rsplit('::', 1)[-1])}\s+as\s+(\w+)", source))]
-    # A `Command` in a comment or a string literal is not a constructed process (the bodies checked below are
-    # already blanked by rust_tests.functions), so decide this on a comment/string-free view of the source.
-    command = bool(COMMAND.search(rust_tests.blank(source)))
+    command = "Command" in source
     if not SPAWN.search(source) and not command and not any(
             all(part in source for part in name.split("::")) for name in names):
         return []
@@ -99,9 +97,14 @@ def offenders_in(source, listed):
 
 def offenders(root=ROOT):
     """(path, function, how, packages) for every un-ignored test of the game workspace that starts a process."""
+    from tools.ci import ignored_shards
+
     listed = spawn_names()
     folders = {}
-    for member in tomllib.loads((root / "Cargo.toml").read_text())["workspace"]["members"]:
+    table = tomllib.loads((root / "Cargo.toml").read_text())
+    for member in ignored_shards.expand_workspace_members(root, ".", table):
+        if member == ".":
+            continue
         folders[member] = SHARED.get(member, (tomllib.loads((root / member / "Cargo.toml").read_text())["package"]["name"],))
     tracked = subprocess.run(["git", "ls-files", "-z", "--", "*.rs"], cwd=root, capture_output=True,
                              text=True, check=True).stdout.split("\0")

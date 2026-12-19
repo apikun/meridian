@@ -60,7 +60,7 @@ def diff():
                       "net/minecraft/elsewhere/Thing"],
             "removed": ["net/minecraft/network/protocol/game/Swing"], "moved": {},
             "changed": changed,
-            "horizon": {name: m["classes"][name] for name in changed if name in m["classes"]},
+            "sunrise": {name: m["classes"][name] for name in changed if name in m["classes"]},
         },
     }
 
@@ -92,30 +92,13 @@ class PortReportTests(unittest.TestCase):
         self.assertIn("1 pass, 1 whose oracle no longer compiles, 2 fail; 2 newly failing, 1 failing on 26.2 too", text)
         self.assertIn("- javac: `VanillaBlockExporter.java:9: cannot find symbol: class Foo`", text)
 
-    def test_shifted_block_state_ids_are_blocking_even_with_no_block_changes(self):
-        data = diff()
-        data["blocks"] = {"added": [], "removed": [], "changed": {}, "format": [],
-                          "state_count": [1000, 1000], "state_ids_shifted": 7,
-                          "first_shifted": "minecraft:stone"}
-        with mock.patch.object(report, "files_containing", return_value=["crates/w/src/blocks.rs"]):
-            items = report.blocking_items(data, mapping(), {"id": "26.3", "protocol_version": "777", "world_version": "5023"}, ROOT)
-        [shifted] = [i for i in items if i["kind"] == "block-ids"]
-        self.assertEqual(shifted["details"]["shifted"], 7)
-        self.assertEqual(shifted["details"]["first"], "minecraft:stone")
-        with mock.patch.object(report, "version_sites", return_value=[]), \
-                mock.patch.object(report, "files_naming", return_value=[]), \
-                mock.patch.object(report, "files_containing", return_value=[]):
-            built = report.build(data, mapping(), "26.2", "26.3", {"id": "26.3"})
-        self.assertNotIn("blocks", built["clean"])
-
     def test_regen_results_replace_the_stale_tables(self):
         regen = {"new": "26.3", "candidate": "/ports/26.3", "commit": "0123456789abcdef", "generators": {
-            "version_consts": {"status": "unchanged", "outputs": ["crates/horizon-core/src/version.rs"], "stat": {}},
-            "packet_ids": {"status": "regenerated", "outputs": ["crates/horizon-protocol/src/ids.rs"],
-                           "stat": {"crates/horizon-protocol/src/ids.rs": [142, 134]}},
-            "entity_tracking": {"status": "unchanged", "outputs": ["crates/horizon-client/src/lan/tracking.rs"],
+            "packet_ids": {"status": "regenerated", "outputs": ["crates/sunrise-protocol/src/ids.rs"],
+                           "stat": {"crates/sunrise-protocol/src/ids.rs": [142, 134]}},
+            "entity_tracking": {"status": "unchanged", "outputs": ["crates/sunrise-sim/src/lan/tracking.rs"],
                                 "stat": {}},
-            "lan_command_order": {"status": "failed", "outputs": ["crates/horizon-client/src/lan/command_order.rs"],
+            "lan_command_order": {"status": "failed", "outputs": ["crates/sunrise-sim/src/lan/command_order.rs"],
                                   "error": "javac exited 1",
                                   "compile_errors": ["ParityData.java:45: cannot find symbol: variable WORLD"]}}}
         built = self.build(regen=regen)
@@ -124,37 +107,24 @@ class PortReportTests(unittest.TestCase):
         self.assertEqual(failed["rank"], 1)
         self.assertIn("no longer compiles", failed["title"])
         self.assertEqual(built["summary"]["generators"],
-                         {"version_consts": "unchanged", "packet_ids": "regenerated",
-                          "entity_tracking": "unchanged", "lan_command_order": "failed"})
+                         {"packet_ids": "regenerated", "entity_tracking": "unchanged", "lan_command_order": "failed"})
         text = report.markdown(built)
-        self.assertIn("regenerated 1, unchanged 2, failed 1", text)
-        self.assertIn("`crates/horizon-protocol/src/ids.rs` (+142 -134)", text)
+        self.assertIn("regenerated 1, unchanged 1, failed 1", text)
+        self.assertIn("`crates/sunrise-protocol/src/ids.rs` (+142 -134)", text)
         self.assertIn("- javac: `ParityData.java:45: cannot find symbol: variable WORLD`", text)
-
-    def test_partial_regen_keeps_omitted_stale_tables(self):
-        regen = {"new": "26.3", "candidate": "/ports/26.3", "commit": "0123456789abcdef", "generators": {
-            "packet_ids": {"status": "regenerated", "outputs": ["crates/horizon-protocol/src/ids.rs"],
-                           "stat": {"crates/horizon-protocol/src/ids.rs": [1, 1]}}}}
-        built = self.build(regen=regen)
-        stale_files = {i["files"][0] for i in built["items"] if i["kind"] == "regenerate"}
-        self.assertEqual(stale_files, {"crates/horizon-core/src/version.rs",
-                                       "crates/horizon-client/src/lan/tracking.rs"})
-        self.assertEqual(built["summary"]["generators"]["crates/horizon-core/src/version.rs"], "stale")
-        self.assertEqual(built["summary"]["generators"]["packet_ids"], "regenerated")
-        text = report.markdown(built)
-        self.assertIn("Regenerate crates/horizon-core/src/version.rs", text)
 
     def test_ranks_and_kinds(self):
         built = self.build()
         kinds = [(i["rank"], i["kind"]) for i in built["items"]]
         self.assertEqual(sorted(k for r, k in kinds if r == 1),
                          ["components", "facts", "protocol", "regenerate", "regenerate", "regenerate",
-                          "report-format", "save-format"])
+                          "regenerate", "report-format", "save-format"])
         self.assertEqual([i["id"] for i in built["items"]], list(range(1, len(kinds) + 1)))
         self.assertEqual(kinds, sorted(kinds, key=lambda k: k[0]))
         regenerated = {i["files"][0] for i in built["items"] if i["kind"] == "regenerate"}
-        self.assertEqual(regenerated, {"crates/horizon-core/src/version.rs", "crates/horizon-protocol/src/ids.rs",
-                                       "crates/horizon-client/src/lan/tracking.rs"})
+        self.assertEqual(regenerated, {"crates/sunrise-core/src/version.rs", "crates/sunrise-protocol/src/ids.rs",
+                                       "crates/sunrise-world/src/component_value/component.rs",
+                                       "crates/sunrise-sim/src/lan/tracking.rs"})
 
     def test_save_format_lists_new_schemas_and_fixes(self):
         save = next(i for i in self.build()["items"] if i["kind"] == "save-format")

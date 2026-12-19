@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Map vanilla classes to the Horizon code that ports them and the harnesses that prove it
+"""Map vanilla classes to the Sunrise code that ports them and the harnesses that prove it
 (docs/version-ports.md).
 
 Three sources, all in the repository:
@@ -7,7 +7,7 @@ Three sources, all in the repository:
 - Rust comments: a CamelCase name in a `//` comment that is exactly one vanilla class's simple name (or
   `Outer.Inner`), or any class name followed by `.member`, `::member` or `#member`, maps that file (and the
   member, when named) to the class.
-- Java oracles (mods/horizon/src/test/java/dev/horizonlab/parity): the vanilla classes each one imports or
+- Java oracles (mods/sunrise/src/test/java/dev/sunriselab/parity): the vanilla classes each one imports or
   names in full; a harness uses the oracles its script names, and those its recorded parity dependencies list.
 - Harness probes: the crate examples and binaries a harness script names, and the modules they `use`; the
   harness proves those files, so it covers the classes they name.
@@ -24,14 +24,11 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-ORACLES = "mods/horizon/src/test/java/dev/horizonlab/parity"
+ORACLES = "mods/sunrise/src/test/java/dev/sunriselab/parity"
 COMMENT_NAME = re.compile(r"\b([A-Z][A-Za-z0-9]*)(?:(?:\.|::|#)([A-Za-z][A-Za-z0-9]*))?")
 JAVA_IMPORT = re.compile(r"\bimport\s+(static\s+)?((?:net\.minecraft|com\.mojang)\.[\w.]+?)(\.\*)?\s*;")
 JAVA_QUALIFIED = re.compile(r"\b((?:net\.minecraft|com\.mojang)(?:\.[a-z][a-z0-9_]*)+(?:\.[A-Z]\w*)+)")
-RUST_USE = re.compile(r"\b(horizon_[a-z_]+|crate)((?:::[a-z_][a-z0-9_]*)+)")
-# Comment markers and literal openers, in the order a Rust line is scanned. Group 1 is a raw string's `#` run.
-COMMENT_TOKEN = re.compile(r'(?<![\w])[bc]?r(#*)"|//|/\*|"|\'')
-STRING_REST = re.compile(r'(?:[^"\\]|\\.)*"', re.S)
+RUST_USE = re.compile(r"\b(sunrise_[a-z_]+|crate)((?:::[a-z_][a-z0-9_]*)+)")
 
 
 def humps(name):
@@ -79,34 +76,8 @@ class Names:
 
 
 def comment_text(line):
-    """The `//` comment of a Rust line, ignoring markers inside string, raw-string and char literals."""
-    i, end = 0, len(line)
-    while token := COMMENT_TOKEN.search(line, i):
-        start, pos, hashes = token.start(), token.end(), token.group(1)
-        if hashes is not None:  # r"...", r#"..."#, br#"..."# — skip to its closing quote and hashes
-            close = line.find('"' + hashes, pos)
-            i = end if close < 0 else close + 1 + len(hashes)
-            continue
-        kind = token.group()
-        if kind == "//":
-            return line[start:]
-        if kind == "/*":
-            close = line.find("*/", pos)
-            i = end if close < 0 else close + 2
-            continue
-        if kind == '"':
-            rest = STRING_REST.match(line, pos)
-            i = rest.end() if rest else end
-            continue
-        # A char literal ('x', '\'', '\u{7b}') is skipped; a lifetime or label ('a) is code.
-        if line.startswith("\\", pos):
-            close = line.find("'", pos + 2)
-            i = end if close < 0 else close + 1
-        elif line.startswith("'", pos + 1):
-            i = pos + 2
-        else:
-            i = pos
-    return ""
+    at = line.find("//")
+    return line[at:] if at >= 0 else ""
 
 
 def rust_references(files, names, read=lambda f: (ROOT / f).read_text(errors="replace")):
@@ -177,7 +148,7 @@ def build(classes, root=ROOT, dependencies=None):
     dependencies: {harness: [repository paths]} recorded by tools/parity.py, when available."""
     names = Names(classes)
     tracked = subprocess.check_output(["git", "ls-files"], cwd=root, text=True).split()
-    rust = [f for f in tracked if f.endswith(".rs") and (f.startswith("crates/") or f.startswith("launcher/"))]
+    rust = [f for f in tracked if f.endswith(".rs") and (f.startswith("crates/"))]
     sources = set(rust)
     read = lambda f: (root / f).read_text(errors="replace")  # noqa: E731
     by_class = rust_references(rust, names, read)

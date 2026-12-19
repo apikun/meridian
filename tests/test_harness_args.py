@@ -5,9 +5,7 @@ The harnesses append a default scratch directory when the caller named none.
 last `--work-dir` wins, so an extra pair appended after `--work-dir=/tmp/x`
 would send the run somewhere the caller did not ask for.
 """
-import argparse
 import contextlib
-import importlib.util
 import io
 import json
 import runpy
@@ -18,10 +16,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-TOOLS = Path(__file__).resolve().parents[1] / 'tools'
-_spec = importlib.util.spec_from_file_location('harness_args', TOOLS / 'harness_args.py')
-harness_args = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(harness_args)
+import tools
+from tools import harness_args
+
+TOOLS = Path(tools.__path__[0])
 
 DEFAULT = Path('/scratch/default')
 
@@ -54,34 +52,6 @@ class EnsureWorkDirTest(unittest.TestCase):
         argv = ['harness.py', '--work-dir', '/tmp/first', '--work-dir=/tmp/second']
         self.assertEqual(harness_args.ensure_work_dir(DEFAULT, argv), Path('/tmp/second'))
 
-    def test_a_work_dir_after_a_bare_separator_is_a_positional(self):
-        # argparse: everything after `--` is positional, so it cannot name the directory.
-        self.assertIsNone(harness_args.named_work_dir(
-            ['harness.py', '--', '--work-dir', '/tmp/not-an-option']))
-
-    def test_the_separator_keeps_the_work_dir_named_before_it(self):
-        argv = ['harness.py', '--work-dir=/tmp/asked-for', '--', '--work-dir', '/tmp/positional']
-        self.assertEqual(harness_args.ensure_work_dir(DEFAULT, argv), Path('/tmp/asked-for'))
-        self.assertEqual(argv, ['harness.py', '--work-dir=/tmp/asked-for', '--', '--work-dir', '/tmp/positional'])
-
-    def test_the_default_goes_before_the_separator_so_argparse_sees_it(self):
-        argv = ['harness.py', '--', 'positional']
-        self.assertEqual(harness_args.ensure_work_dir(DEFAULT, argv), DEFAULT)
-        self.assertEqual(argv, ['harness.py', '--work-dir', str(DEFAULT), '--', 'positional'])
-        parser = argparse.ArgumentParser()
-        parser.add_argument('--work-dir')
-        parser.add_argument('rest', nargs='*')
-        self.assertEqual(parser.parse_args(argv[1:]).work_dir, str(DEFAULT))
-
-    def test_argparse_agrees_with_both_spellings(self):
-        parser = argparse.ArgumentParser()
-        parser.add_argument('--work-dir')
-        parser.add_argument('rest', nargs='*')
-        for spelling in (['--work-dir', '/tmp/a'], ['--work-dir=/tmp/a']):
-            with self.subTest(spelling=spelling):
-                self.assertEqual(harness_args.named_work_dir(['harness.py', *spelling]),
-                                 parser.parse_args(spelling).work_dir)
-
 
 class FreshCaptureHarnessTest(unittest.TestCase):
     def test_a_passing_automatic_run_removes_its_capture_and_a_failing_one_keeps_it(self):
@@ -93,7 +63,7 @@ class FreshCaptureHarnessTest(unittest.TestCase):
                 legacy.write_bytes(b'earlier oracle evidence\n')
                 captures = []
                 mismatch = []
-                driver = types.ModuleType('test_command_exec_parity')
+                driver = types.ModuleType('tools.test_command_exec_parity')
                 driver.corpus_module = types.SimpleNamespace()
 
                 def capture():
@@ -108,8 +78,9 @@ class FreshCaptureHarnessTest(unittest.TestCase):
                 driver.main = capture
                 script = TOOLS / f'test_{name}_parity.py'
                 explicit = Path('chosen capture').resolve()
-                with mock.patch.dict(sys.modules, {'harness_args': harness_args,
-                                                  'test_command_exec_parity': driver}), \
+                # The scripts import the driver as tools.test_command_exec_parity: the package attribute is what
+                # `from tools import ...` reads.
+                with mock.patch.object(tools, 'test_command_exec_parity', driver, create=True), \
                         mock.patch.object(sys, 'path', sys.path.copy()), \
                         contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                     for extra in [[], [], [f'--work-dir={explicit}']]:

@@ -1,0 +1,68 @@
+# Meridian on Sunrise: the Android shell checks and the APK build.
+# The engine has its own CI upstream; this workflow covers what the port adds.
+name: meridian-android
+
+on:
+  push:
+    branches: [sunrise-port]
+  pull_request:
+    branches: [sunrise-port]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # A host check is cheap: the shell crate is cfg(target_os = "android"), so other targets
+  # build an empty library and pull no engine code (docs/meridian.md, "Building").
+  shell-host-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: The workspace resolves with the committed lock
+        run: cargo metadata --locked --format-version 1 > /dev/null
+      - name: The shell crate type-checks
+        run: cargo check --locked -p meridian-android
+
+  # The real thing: the Android target type-checks the shell and the engine patches, and the
+  # APK builds when the SDK is present.
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+      - name: Install the NDK
+        uses: nttld/setup-ndk@v1
+        id: ndk
+        with:
+          ndk-version: r28.2.13676358
+          add-to-path: false
+      - name: Type-check the Android build of the shell
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          clang="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$clang"
+          cargo check --locked -p meridian-android --target aarch64-linux-android
+      # The APK needs the Android SDK (platform 36, build-tools 36.0.0), PowerShell 7 and a JDK;
+      # GitHub's ubuntu runners have a JDK and can install the rest.
+      - name: Build the APK
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          ANDROID_HOME: /usr/local/lib/android/sdk
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          sudo apt-get update && sudo apt-get install -y powershell
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" > /dev/null || true
+          pwsh -File packaging/android/Build-Apk.ps1 -Profile fast
+      - name: Upload the APK
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: meridian-dev-apk
+          path: target/android/meridian-dev-arm64-v8a.apk

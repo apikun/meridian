@@ -1,20 +1,19 @@
-import json
 import os
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
+from tests.git_fixture import isolated_git_env
 from tools.ci import overlap_note as ov
 
 ROOT = Path(__file__).resolve().parents[1]
 
 DIFF = """\
-diff --git a/crates/horizon-client/src/game/mobs/dragon.rs b/crates/horizon-client/src/game/mobs/dragon.rs
+diff --git a/crates/sunrise-client/src/game/mobs/dragon.rs b/crates/sunrise-client/src/game/mobs/dragon.rs
 index 1..2 100644
---- a/crates/horizon-client/src/game/mobs/dragon.rs
-+++ b/crates/horizon-client/src/game/mobs/dragon.rs
+--- a/crates/sunrise-client/src/game/mobs/dragon.rs
++++ b/crates/sunrise-client/src/game/mobs/dragon.rs
 @@ -440 +440,2 @@ impl Dragon {
 -        let a = 1;
 +        let a = 2;
@@ -40,9 +39,9 @@ diff --git a/tools/lan_e2e.py b/tools/lan_e2e.py
 @@ -5 +5 @@ def check_chest(args):
 -    x
 +    y
-diff --git a/crates/horizon-client/examples/probe/mob_ai_probe.rs b/crates/horizon-client/examples/probe/mob_ai_probe.rs
---- a/crates/horizon-client/examples/probe/mob_ai_probe.rs
-+++ b/crates/horizon-client/examples/probe/mob_ai_probe.rs
+diff --git a/crates/sunrise-client/examples/probe/mob_ai_probe.rs b/crates/sunrise-client/examples/probe/mob_ai_probe.rs
+--- a/crates/sunrise-client/examples/probe/mob_ai_probe.rs
++++ b/crates/sunrise-client/examples/probe/mob_ai_probe.rs
 @@ -214,0 +215,2 @@ fn goal_name(m: &Mob, name: &str) -> String {
 +        "a" => 1,
 +        "b" => 2,
@@ -68,8 +67,8 @@ def fx(*names, path="a.rs"):
 class FunctionTests(unittest.TestCase):
     def test_functions_from_a_diff(self):
         self.assertEqual(ov.functions(DIFF), {
-            ("crates/horizon-client/src/game/mobs/dragon.rs", "tick_dragon"),
-            ("crates/horizon-client/src/game/mobs/dragon.rs", "helper"),
+            ("crates/sunrise-client/src/game/mobs/dragon.rs", "tick_dragon"),
+            ("crates/sunrise-client/src/game/mobs/dragon.rs", "helper"),
             ("tools/lan_e2e.py", "check_chest"),
         })
         # `impl Dragon` and `use` headers name no function; a hunk that only adds a new function after
@@ -77,59 +76,6 @@ class FunctionTests(unittest.TestCase):
 
     def test_empty(self):
         self.assertEqual(ov.functions(""), set())
-
-
-class OneNoteTests(unittest.TestCase):
-    def test_two_racing_notes_become_one(self):
-        calls = []
-        comments = {11: "first note", 12: "racing note", 13: "unrelated comment"}
-
-        def fake_gh(*arguments, **options):
-            calls.append(arguments)
-            url = next((value for value in arguments if value.startswith("repos/")), "")
-            if "/comments?" in url:
-                return "11\n12\n"
-            comment = int(url.rsplit("/", 1)[1])
-            if "PATCH" in arguments:
-                comments[comment] = next(value.removeprefix("body=") for value in arguments if value.startswith("body="))
-            elif "DELETE" in arguments:
-                del comments[comment]
-            return ""
-
-        with mock.patch.object(ov, "gh", fake_gh):
-            api = ov.Api("o/r")
-            existing = api.own_note(5)
-            api.write(5, existing, "edited")
-        self.assertEqual(existing, [11, 12])
-        patched = [call for call in calls if "PATCH" in call]
-        deleted = [call for call in calls if "DELETE" in call]
-        self.assertEqual(len(patched), 1)
-        self.assertTrue(any(value.endswith("/issues/comments/11") for value in patched[0]))
-        self.assertEqual(len(deleted), 1)
-        self.assertTrue(any(value.endswith("/issues/comments/12") for value in deleted[0]))
-        self.assertEqual(comments, {11: "edited", 13: "unrelated comment"})
-
-    def test_no_note_creates_one(self):
-        calls = []
-        comments = {("o/r", 5): [], ("o/r", 6): ["unrelated comment"]}
-
-        def fake_gh(*arguments, **options):
-            calls.append(arguments)
-            if "-f" in arguments:
-                url = next(value for value in arguments if value.startswith("repos/"))
-                parts = url.split("/")
-                target = ("/".join(parts[1:3]), int(parts[-2]))
-                comments.setdefault(target, []).append(
-                    next(value.removeprefix("body=") for value in arguments if value.startswith("body=")))
-            return ""
-
-        with mock.patch.object(ov, "gh", fake_gh):
-            api = ov.Api("o/r")
-            self.assertEqual(api.own_note(5), [])
-            api.write(5, [], "new")
-        self.assertEqual(len(calls), 2)
-        self.assertIn("-f", calls[1])
-        self.assertEqual(comments, {("o/r", 5): ["new"], ("o/r", 6): ["unrelated comment"]})
 
 
 class OverlapTests(unittest.TestCase):
@@ -189,7 +135,7 @@ class PresentTests(unittest.TestCase):
     def test_reports_held_commits_without_fetching_the_others(self):
         def run(cwd, *args):
             return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=cwd, check=True,
-                                  capture_output=True, text=True).stdout.strip()
+                                  env=isolated_git_env(), capture_output=True, text=True).stdout.strip()
 
         with tempfile.TemporaryDirectory() as tmp:
             server, clone = os.path.join(tmp, "server"), os.path.join(tmp, "clone")

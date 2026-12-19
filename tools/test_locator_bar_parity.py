@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The locator bar on a dedicated server, against vanilla's, seen by vanilla clients.
 
-A vanilla dedicated server and Horizon's (`horizon-client --dedicated --nogui`) each serve a copy of one flat
+A vanilla dedicated server and Sunrise's (`sunrise-client --dedicated --nogui`) each serve a copy of one flat
 world vanilla generated first (players appear at its spawn), with the same server.properties (offline,
 creative, view distance 4) and two operators. LocatorBarClient, two
 players made of vanilla's protocol code (any byte vanilla would not read is an error), joins Alice and then
@@ -17,26 +17,27 @@ records every ClientboundTrackedWaypointPacket each of them receives. Bob then:
 the console turns the `locator_bar` game rule off and on, and Bob leaves. The waypoint packets each player
 received in each step are compared exactly: operation, player, style, colour and the block, chunk or angle.
 """
+import hashlib
+import json
 import os
 from pathlib import Path
 import platform
-import queue
 import shutil
 import subprocess
 import sys
-import threading
-import time
 
-try:
-    from . import fast_bins, lab, test_rust_parity as base
-    from .test_dedicated_server_parity import Server, free_port, wait_ticks
-except ImportError:
-    import fast_bins
-    import lab
-    import test_rust_parity as base
-    from test_dedicated_server_parity import Server, free_port, wait_ticks
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from tools import datafix_seeds, file_lock, lab, parity_shim, test_rust_parity as base
+from tools.test_dedicated_server_parity import Server, free_port, wait_ticks
 
 NAME = 'locator-bar-parity'
+WORLD_CACHE_FORMAT = 1
+GENERATE_COMMANDS = [('gamerule respawn_radius 0', 'respawn_radius'),
+                     ('setworldspawn 0 -60 0', 'Set the world spawn'),
+                     ('forceload add -96 -96 96 96', 'force loaded'),
+                     ('save-all flush', 'Saved the game')]
+GENERATE_FINAL = 'forceload remove all'
 PROPERTIES = {
     'online-mode': 'false',
     'white-list': 'false',
@@ -87,7 +88,7 @@ SCRIPT = [
 ]
 STEP_TICKS = 40
 # Vanilla's server moves a player who just joined on their own first ticks (a tiny step and back), which tracks
-# them where they spawned; Horizon does not simulate its guests. These steps compare what the bar shows at
+# them where they spawned; Sunrise does not simulate its guests. These steps compare what the bar shows at
 # their end (Bob has moved by then) rather than every packet.
 SETTLING_STEPS = {'alice-joins', 'bob-joins'}
 
@@ -134,12 +135,12 @@ def ops_json():
     return json.dumps(entries, indent=2)
 
 
-def server_dir(directory, world=None, *, port=None):
+def server_dir(directory, world=None, *, properties=None):
     if directory.exists():
         shutil.rmtree(directory)
     directory.mkdir(parents=True)
-    port = free_port() if port is None else port
-    props = dict(PROPERTIES, **{'server-port': str(port)})
+    port = free_port()
+    props = {**PROPERTIES, **(properties or {}), 'server-port': str(port)}
     (directory / 'server.properties').write_text(''.join(f'{k}={v}\n' for k, v in props.items()),
                                                  encoding='iso-8859-1')
     (directory / 'eula.txt').write_text('eula=true\n')
@@ -148,57 +149,6 @@ def server_dir(directory, world=None, *, port=None):
         shutil.copytree(world, directory / 'world')
         (directory / 'world' / 'session.lock').unlink(missing_ok=True)
     return port
-
-
-class ClientOutput:
-    """A script client's stdout, read by one thread from start to exit: the harness waits for an acknowledgment line
-    (`synced NAME`, `dumped now`), with a deadline where it gives one, and every other line goes to the client's
-    log. No second reader ever competes for the pipe, at shutdown either."""
-
-    def __init__(self, process, log, label):
-        self.lines, self.log, self.label = queue.Queue(), log, label
-        threading.Thread(target=self._read, args=(process.stdout,), daemon=True).start()
-
-    def _read(self, stream):
-        for line in stream:
-            self.lines.put(line)
-        self.lines.put(None)
-
-    def _next(self, deadline, what):
-        """The next line, or the failure `what` once the monotonic `deadline` has passed: checked before every
-        dequeue, so neither a backlog nor a client that keeps printing can carry a wait past it."""
-        if deadline is None:
-            return self.lines.get()
-        remaining = deadline - time.monotonic()
-        try:
-            if remaining <= 0:
-                raise queue.Empty
-            return self.lines.get(timeout=remaining)
-        except queue.Empty:
-            raise AssertionError(f'{self.label}: {what}') from None
-
-    def expect(self, wanted, timeout=None):
-        """Waits for the line `wanted` (no newline), for at most `timeout` s if given."""
-        deadline = None if timeout is None else time.monotonic() + timeout
-        while (line := self._next(deadline, f'no {wanted!r} from the client in {timeout} s')) != wanted + '\n':
-            if line is None:
-                raise AssertionError(f'{self.label}: the client exited')
-            self.log.write(line)
-
-    def drain(self, timeout):
-        """Everything the client prints until it exits, into its log."""
-        deadline = time.monotonic() + timeout
-        while (line := self._next(deadline, f'the client did not exit in {timeout} s')) is not None:
-            self.log.write(line)
-
-
-def keep_snapshot(out, snapshot):
-    """Puts the transcript text `snapshot` back at `out`, and what the client wrote there since under
-    `<name>-end.txt`: the compared transcript is the file the report hashes and a failure names. Returns its lines."""
-    if out.exists():
-        out.replace(out.with_name(f'{out.stem}-end{out.suffix}'))
-    out.write_text(snapshot, encoding='utf-8')
-    return snapshot.splitlines()
 
 
 class Client:
@@ -212,9 +162,6 @@ class Client:
         self.process = subprocess.Popen([*map(str, command), '127.0.0.1', str(port), str(out)], cwd=lab.ROOT,
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                         text=True)
-        # Harnesses read `process.stdout` themselves until `dump` starts a ClientOutput: from then on it is the
-        # pipe's only reader, through `end`.
-        self.output = None
 
     def tell(self, line):
         self.process.stdin.write(line + '\n')
@@ -226,9 +173,6 @@ class Client:
         for name in names:
             self.tell(f'sync {name}')
         for name in names:
-            if self.output:
-                self.output.expect(f'synced {name}')
-                continue
             while (line := self.process.stdout.readline()) != f'synced {name}\n':
                 if not line:
                     raise AssertionError(f'the client exited (see {self.log.name})')
@@ -239,48 +183,104 @@ class Client:
         wait_ticks(server, ticks)
         self.sync(names)
 
-    def dump(self, timeout):
-        """Has the client write its transcript so far, within `timeout` s."""
-        if self.output is None:
-            self.output = ClientOutput(self.process, self.log, f'the client (see {self.log.name})')
-        self.tell('dump now')
-        self.output.expect('dumped now', timeout)
-
     def end(self):
         self.tell('end')
-        if self.output is None:
-            self.log.write(self.process.communicate(timeout=60)[0])
-            return
-        self.process.stdin.close()
-        self.output.drain(60)
-        self.process.wait(timeout=10)
+        self.log.write(self.process.communicate(timeout=60)[0])
 
     def kill(self):
         if self.process.poll() is None:
             self.process.kill()
 
 
-def generate_world(server_command, build):
-    """The flat world both servers load, made once by vanilla: players appear at its spawn itself
-    (respawn_radius 0), on the ground at 0 -60 0, and the chunks around it are saved."""
-    directory = build / 'generate'
-    server_dir(directory)
+def _world_cache_dir():
+    """The folder keeping generated worlds, or None when every world is generated (PARITY_FRESH, PARITY_JAVA_CACHE=0,
+    or no cache folder named by PARITY_WORLD_CACHE or tools/parity.py's PARITY_SHIM_CACHE)."""
+    if os.environ.get('PARITY_FRESH') == '1' or os.environ.get('PARITY_JAVA_CACHE') == '0':
+        return None
+    if os.environ.get('PARITY_WORLD_CACHE'):
+        return Path(os.environ['PARITY_WORLD_CACHE'])
+    if os.environ.get('PARITY_SHIM_CACHE'):
+        return Path(os.environ['PARITY_SHIM_CACHE']) / 'worlds'
+    return None
+
+
+def _classpath_entries(server_command):
+    """(the classpath values of the command, the entries they name)."""
+    tokens = [str(part) for part in server_command]
+    values = [tokens[i + 1] for i, token in enumerate(tokens[:-1]) if token in ('-cp', '-classpath', '--class-path', '-jar')]
+    return values, [entry for value in values for entry in value.split(os.pathsep) if entry]
+
+
+def _world_cache_key(server_command, properties):
+    """What the generated world depends on: the server's jars, its command line, the properties (PROPERTIES and the
+    caller's) and console commands that generate_world uses, and the JDK. None when the JDK has no identity."""
+    try:
+        jdk = datafix_seeds.default_java_identity()
+    except RuntimeError as error:
+        print(f'world cache: not used, the JDK has no content identity ({error})', file=sys.stderr, flush=True)
+        return None
+    values, entries = _classpath_entries(server_command)
+    classpath = [[Path(entry).name, lab.digest(Path(entry), 'sha256')] if entry.endswith('.jar') and Path(entry).is_file()
+                 else [Path(entry).name] for entry in entries]
+    command = [str(part) for part in server_command[1:] if str(part) not in values]
+    identity = {'format': WORLD_CACHE_FORMAT, 'classpath': classpath, 'command': command,
+                'properties': {k: v for k, v in sorted({**PROPERTIES, **(properties or {})}.items()) if k != 'server-port'},
+                'commands': [list(pair) for pair in GENERATE_COMMANDS] + [GENERATE_FINAL],
+                'jdk': json.dumps(jdk, sort_keys=True, default=str)}
+    return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+
+
+def _copy_world(source, destination):
+    shutil.copytree(source, destination, copy_function=datafix_seeds.copy_or_reflink,
+                    ignore=shutil.ignore_patterns('session.lock'))
+
+
+def _generate_world(server_command, directory, properties):
+    server_dir(directory, properties=properties)
     server = Server(server_command, directory, 'generate')
     try:
         server.wait_for(r'Done \(')
-        for command, reply in [('gamerule respawn_radius 0', 'respawn_radius'),
-                               ('setworldspawn 0 -60 0', 'Set the world spawn'),
-                               ('forceload add -96 -96 96 96', 'force loaded'),
-                               ('save-all flush', 'Saved the game')]:
+        for command, reply in GENERATE_COMMANDS:
             server.console(command)
             server.wait_for(reply, timeout=120)
-        server.console('forceload remove all')
+        server.console(GENERATE_FINAL)
     finally:
         server.stop()
     return directory / 'world'
 
 
-def run_side(label, server_command, client_command, build, world):
+def generate_world(server_command, build, *, properties=None):
+    """The flat world both servers load, made once by vanilla: players appear at its spawn itself
+    (respawn_radius 0), on the ground at 0 -60 0, and the chunks around it are saved. With a world cache
+    (_world_cache_dir) each caller gets a private copy of the world kept for the same inputs."""
+    directory = build / 'generate'
+    root = _world_cache_dir()
+    key = root and _world_cache_key(server_command, properties)
+    if not key:
+        return _generate_world(server_command, directory, properties)
+    root.mkdir(parents=True, exist_ok=True)
+    with (root / f'{key}.lock').open('a+') as handle:
+        file_lock.lock(handle)
+        cached = root / key
+        if (cached / 'level.dat').is_file():
+            if directory.exists():
+                shutil.rmtree(directory)
+            directory.mkdir(parents=True)
+            _copy_world(cached, directory / 'world')
+            parity_shim.note_replay('world-cache')
+            return directory / 'world'
+        world = _generate_world(server_command, directory, properties)
+        staging = root / f'.{key}.{os.getpid()}.tmp'
+        try:
+            _copy_world(world, staging)
+            os.rename(staging, cached)
+        except OSError as error:
+            shutil.rmtree(staging, ignore_errors=True)
+            print(f'world cache: not kept ({error})', file=sys.stderr, flush=True)
+        return world
+
+
+def run_side(label, server_command, client_command, build, world, *, script=SCRIPT, step_ticks=None):
     directory = build / label
     port = server_dir(directory, world)
     out = build / f'{label}.txt'
@@ -292,7 +292,7 @@ def run_side(label, server_command, client_command, build, world):
             client = Client(client_command, port, out, log)
             joined = []
             try:
-                for step, console, actions in SCRIPT:
+                for step, console, actions in script:
                     client.tell(f'step {step}')
                     for command in console:
                         server.console(command)
@@ -305,7 +305,7 @@ def run_side(label, server_command, client_command, build, world):
                             joined.append(rest[0])
                         elif verb == 'quit':
                             joined.remove(rest[0])
-                    client.wait(server, joined, STEP_TICKS)
+                    client.wait(server, joined, (step_ticks or {}).get(step, STEP_TICKS))
                 client.end()
             finally:
                 client.kill()
@@ -317,62 +317,50 @@ def run_side(label, server_command, client_command, build, world):
 
 
 def sides(name, binary=None):
-    """The vanilla and Horizon dedicated servers and the LocatorBarClient that joins them, built for harness
-    `name`: (lock, build directory, vanilla server, Horizon server, client) commands."""
+    """The vanilla and Sunrise dedicated servers and the LocatorBarClient that joins them, built for harness
+    `name`: (lock, build directory, vanilla server, Sunrise server, client) commands."""
     lock, jars, libraries = base.verify_artifacts()
     build = lab.LOCAL / name
     build.mkdir(parents=True, exist_ok=True)
     (build / 'report.json').unlink(missing_ok=True)
-    oracle = lab.ROOT / 'mods/horizon/src/test/java/dev/horizonlab/parity/LocatorBarClient.java'
+    oracle = lab.ROOT / 'mods/sunrise/src/test/java/dev/sunriselab/parity/LocatorBarClient.java'
     classes = build / 'classes'
     shutil.rmtree(classes, ignore_errors=True)
     classes.mkdir()
     dependencies = os.pathsep.join(map(str, [jars['server'], *libraries]))
     subprocess.run(['javac', '--release', str(lock['minecraft']['java_major']), '-proc:none', '-nowarn', '-sourcepath',
-                    lab.ROOT / 'mods/horizon/src/test/java', '-cp', dependencies, '-d', classes, oracle],
+                    lab.ROOT / 'mods/sunrise/src/test/java', '-cp', dependencies, '-d', classes, oracle],
                    cwd=lab.ROOT, check=True, capture_output=True)
     if binary is None:
-        subprocess.run(fast_bins.command('horizon-client'), cwd=lab.ROOT,
+        subprocess.run(['cargo', 'build', '--profile', 'fast', '-p', 'sunrise-game', '--bin', 'sunrise-client', *lab.VANILLA_GAME], cwd=lab.ROOT,
                        check=True, capture_output=True)
         import json
         metadata = json.loads(subprocess.check_output(['cargo', 'metadata', '--no-deps', '--format-version', '1'],
                                                       cwd=lab.ROOT, text=True))
-        binary = Path(metadata['target_directory']) / 'fast' / ('horizon-client.exe' if os.name == 'nt' else 'horizon-client')
+        binary = Path(metadata['target_directory']) / 'fast' / ('sunrise-client.exe' if os.name == 'nt' else 'sunrise-client')
     vanilla_server = ['java', '-Xmx2g', '-Duser.timezone=UTC', '-cp', dependencies, 'net.minecraft.server.Main', 'nogui']
-    horizon_server = [binary, '--resources', lab.LOCAL / 'horizon-client/26.3', '--dedicated', '--nogui']
-    client = ['java', '-Xmx1g', '-cp', str(classes) + os.pathsep + dependencies, 'dev.horizonlab.parity.LocatorBarClient']
-    return lock, build, vanilla_server, horizon_server, client
+    sunrise_server = [binary, '--resources', lab.RESOURCES, '--dedicated', '--nogui']
+    client = ['java', '-Xmx1g', '-cp', str(classes) + os.pathsep + dependencies, 'dev.sunriselab.parity.LocatorBarClient']
+    return lock, build, vanilla_server, sunrise_server, client
 
 
 # How many times one_player runs vanilla's side before giving up on a run its `check` rejects.
 VANILLA_ATTEMPTS = 5
 
 
-def one_player(name, script, shown, check, scope, step_seconds=4.0, facts=None):
+def one_player(name, script, shown, check, scope, step_seconds=4.0, *, properties=None):
     """A harness of one player, Alice: on each server she joins, then runs `script`, a list of (step, client
     actions) that each last `step_seconds` of the server's time (20 ticks a second). The lines `shown(transcript)` keeps must match vanilla's exactly, and
     `check(vanilla's shown lines, vanilla's transcript)` returns why vanilla's run is no proof (the script did
-    not run), or None. `facts(server)`, if given, gathers diagnostics from the console while Alice is still there,
-    only for the run that matters: vanilla's run `check` accepts, and Horizon's when its lines differ from vanilla's.
-    They are printed with a mismatch and can never fail or change the comparison: with `facts`, what is compared is
-    the transcript the client wrote just before them."""
-    lock, build, vanilla_server, horizon_server, client = sides(name)
+    not run), or None."""
+    lock, build, vanilla_server, sunrise_server, client = sides(name)
     ticks = round(step_seconds * 20)
 
-    def sample(server, lines, expected):
-        """`facts(server)` when the transcript `lines` calls for it (see above), else None."""
-        try:
-            wanted = check(shown(lines), lines) is None if expected is None else shown(lines) != expected
-            return facts(server) if wanted else None
-        except Exception as error:  # diagnostics never decide the outcome
-            return f'diagnostics unavailable ({error!r})'[:300]
-
-    def run(label, server_command, world, expected=None):
+    def run(label, server_command, world):
         directory = build / label
-        port = server_dir(directory, world)
+        port = server_dir(directory, world, properties=properties)
         out = build / f'{label}.txt'
         out.unlink(missing_ok=True)
-        snapshot = None
         server = Server(server_command, directory, label)
         try:
             server.wait_for(r'Done \(')
@@ -388,32 +376,19 @@ def one_player(name, script, shown, check, scope, step_seconds=4.0, facts=None):
                         for action in actions:
                             session.tell(action)
                         session.wait(server, ['Alice'], ticks)
-                    if facts:
-                        # What is compared is this snapshot, taken before the diagnostics: they can't change it.
-                        try:
-                            session.dump(10)
-                            snapshot = out.read_text(encoding='utf-8')
-                        except (AssertionError, OSError) as error:
-                            seen[label] = f'diagnostics unavailable ({error})'
-                        else:
-                            seen[label] = sample(server, snapshot.splitlines(), expected)
                     session.end()
                 finally:
                     session.kill()
         finally:
             server.stop()
-        if snapshot is not None:
-            # The diff, the failure message and the report's hash all use the snapshot, not what `end` rewrote.
-            return keep_snapshot(out, snapshot)
         if not out.exists():
             raise AssertionError(f'{label}: the client wrote no transcript (see {build}/{label}-client.log)')
         return out.read_text(encoding='utf-8').splitlines()
 
-    seen = {}
-    world = generate_world(vanilla_server, build)
+    world = generate_world(vanilla_server, build, properties=properties)
     # Vanilla's run is the specification only when `check` accepts it. On a loaded machine a real-time step can
     # miss its moment (a bobber that lands before the armor stand is there), so a run it rejects is made again,
-    # up to VANILLA_ATTEMPTS times, before Horizon's is compared with it; Horizon's run is never retried.
+    # up to VANILLA_ATTEMPTS times, before Sunrise's is compared with it; Sunrise's run is never retried.
     for attempt in range(1, VANILLA_ATTEMPTS + 1):
         vanilla_all = run('vanilla', vanilla_server, world)
         why = check(shown(vanilla_all), vanilla_all)
@@ -422,42 +397,41 @@ def one_player(name, script, shown, check, scope, step_seconds=4.0, facts=None):
         print(f'{name}: vanilla run {attempt} of {VANILLA_ATTEMPTS} is no proof ({why})', flush=True)
     else:
         raise AssertionError(f'{why}: the script did not run on vanilla in {VANILLA_ATTEMPTS} runs (see {build})')
-    horizon_all = run('horizon', horizon_server, world, expected=shown(vanilla_all))
-    errors = [l for l in vanilla_all + horizon_all if ' error ' in f' {l} ' or 'disconnected' in l]
-    vanilla, horizon = shown(vanilla_all), shown(horizon_all)
-    if errors or vanilla != horizon:
+    sunrise_all = run('sunrise', sunrise_server, world)
+    errors = [l for l in vanilla_all + sunrise_all if ' error ' in f' {l} ' or 'disconnected' in l]
+    vanilla, sunrise = shown(vanilla_all), shown(sunrise_all)
+    if errors or vanilla != sunrise:
         import difflib
-        diff = '\n'.join(difflib.unified_diff(vanilla, horizon, 'vanilla', 'horizon', n=1, lineterm=''))
-        raise AssertionError(f'{len(errors)} errors, transcripts differ (see {build}/vanilla.txt and horizon.txt):\n'
-                             + '\n'.join(errors[:10]) + '\n' + diff[:6000]
-                             + ''.join(f'\n{side}: {seen[side]}' for side in ('vanilla', 'horizon') if seen.get(side)))
+        diff = '\n'.join(difflib.unified_diff(vanilla, sunrise, 'vanilla', 'sunrise', n=1, lineterm=''))
+        raise AssertionError(f'{len(errors)} errors, transcripts differ (see {build}/vanilla.txt and sunrise.txt):\n'
+                             + '\n'.join(errors[:10]) + '\n' + diff[:6000])
     lab.write_json(build / 'report.json', dict(
         schema=1, minecraft=lock['minecraft']['version'], platform=platform.platform(),
         java=subprocess.check_output(['java', '--version'], text=True).splitlines()[0],
-        lines=len(vanilla), output_sha256=lab.digest(build / 'horizon.txt', 'sha256'), scope=scope))
+        lines=len(vanilla), output_sha256=lab.digest(build / 'sunrise.txt', 'sha256'), scope=scope))
     return vanilla
 
 
 def main():
-    lock, build, vanilla_server, horizon_server, client = sides(NAME)
+    lock, build, vanilla_server, sunrise_server, client = sides(NAME)
     report = build / 'report.json'
     world = generate_world(vanilla_server, build)
     vanilla = run_side('vanilla', vanilla_server, client, build, world)
-    horizon = run_side('horizon', horizon_server, client, build, world)
-    errors = [l for l in vanilla + horizon if ' error ' in f' {l} ' or 'disconnected' in l]
-    vanilla, horizon = shown(vanilla), shown(horizon)
+    sunrise = run_side('sunrise', sunrise_server, client, build, world)
+    errors = [l for l in vanilla + sunrise if ' error ' in f' {l} ' or 'disconnected' in l]
+    vanilla, sunrise = shown(vanilla), shown(sunrise)
     # Each player's packets in their order; which player's line comes first in a step doesn't matter.
-    if errors or vanilla != horizon:
+    if errors or vanilla != sunrise:
         import difflib
-        diff = '\n'.join(difflib.unified_diff(vanilla, horizon, 'vanilla', 'horizon', n=1, lineterm=''))
-        raise AssertionError(f'{len(errors)} errors, transcripts differ (see {build}/vanilla.txt and horizon.txt):\n'
+        diff = '\n'.join(difflib.unified_diff(vanilla, sunrise, 'vanilla', 'sunrise', n=1, lineterm=''))
+        raise AssertionError(f'{len(errors)} errors, transcripts differ (see {build}/vanilla.txt and sunrise.txt):\n'
                              + '\n'.join(errors[:10]) + '\n' + diff[:6000])
     if len(vanilla) < 20:
         raise AssertionError(f'only {len(vanilla)} waypoint packets: the script did not run (see {build})')
     lab.write_json(report, dict(
         schema=1, minecraft=lock['minecraft']['version'], platform=platform.platform(),
         java=subprocess.check_output(['java', '--version'], text=True).splitlines()[0],
-        packets=len(vanilla), output_sha256=lab.digest(build / 'horizon.txt', 'sha256'),
+        packets=len(vanilla), output_sha256=lab.digest(build / 'sunrise.txt', 'sha256'),
         scope='Locator bar waypoints (ClientboundTrackedWaypointPacket) two vanilla-codec players receive on a '
               'dedicated server: block, chunk and azimuth connections as one moves, invisibility, team colours, '
               'crouching, a carved pumpkin, the locator_bar game rule, spectator mode and leaving.'))

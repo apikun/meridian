@@ -7,16 +7,42 @@ import subprocess
 import unittest
 from unittest.mock import patch
 
+from tests.test_ci_concurrency import expression_value
 from tools.ci import ignored_shards, ignored_tests
+from tools.ci import vendored_yaml
+
+yaml = vendored_yaml.load()
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 class ClientStopgap(unittest.TestCase):
+    def test_actual_yaml_routes_only_two_exact_client_selectors(self):
+        job = yaml.safe_load((ROOT / '.github/workflows/ignored-tests.yml').read_text())["jobs"]["ignored-tests-shards"]
+        expression = job["runs-on"]
+        selectors = ignored_shards.expand(ignored_shards.SHARDS) + [
+            "sunrise-client", "sunrise-client#1of1", "sunrise-client#1of3",
+            "sunrise-client#2of3", "sunrise-client#3of3", "sunrise-client-lib#1of2",
+        ]
+        for selector in selectors:
+            with self.subTest(selector=selector):
+                actual = expression
+                if expression.startswith('${{'):
+                    source = expression.removeprefix('${{').removesuffix('}}').strip()
+                    tree = ast.parse(source.replace('&&', ' and ').replace('||', ' or '), mode='eval')
+                    # Validate context identity before adapting to the shared evaluator.
+                    # In particular github.shard must not receive matrix selector data.
+                    for node in ast.walk(tree):
+                        if isinstance(node, ast.Name):
+                            self.assertIn(node.id, ('matrix', 'true', 'false'))
+                    actual = expression_value(source.replace('matrix.', 'github.'), {"shard": selector})
+                expected = "dyna-xlarge" if selector in ("sunrise-client#1of2", "sunrise-client#2of2") else "dyna-large"
+                self.assertEqual(actual, expected)
+
     def test_wrapper_command_threads_for_canonical_and_direct_selectors(self):
         selectors = ignored_shards.expand(ignored_shards.SHARDS) + [
-            "horizon-client", "horizon-client#1of1", "horizon-client#1of3",
-            "horizon-client#2of3", "horizon-client#3of3", "horizon-client-lib#1of2",
+            "sunrise-client", "sunrise-client#1of1", "sunrise-client#1of3",
+            "sunrise-client#2of3", "sunrise-client#3of3", "sunrise-client-lib#1of2",
         ]
         for selector in selectors:
             with self.subTest(selector=selector):
@@ -30,7 +56,7 @@ class ClientStopgap(unittest.TestCase):
                 with patch.object(ignored_tests.subprocess, 'run', side_effect=execute), contextlib.redirect_stdout(io.StringIO()):
                     self.assertEqual(ignored_tests.run(package, ['suite::case'], number, count), {})
                 command = commands[-1]
-                client_half = selector in ("horizon-client#1of2", "horizon-client#2of2")
+                client_half = selector in ("sunrise-client#1of2", "sunrise-client#2of2")
                 expected = 8 if client_half else 4
                 self.assertEqual(len(commands), 2 if number is not None else 1)
                 for invocation in commands:
