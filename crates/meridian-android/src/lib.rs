@@ -18,6 +18,7 @@ use winit::platform::android::activity::AndroidApp;
 mod activity;
 mod launch;
 mod native_mods;
+mod signin;
 
 /// The event-loop thread's stack: `sunrise-threads::GAME_THREAD_STACK_BYTES` (8 MiB, the worker
 /// floor `stack_for` enforces) plus headroom for the client tick this thread also runs. Like the
@@ -79,21 +80,33 @@ fn android_main(app: AndroidApp) {
     }
     // The launcher's hand-off (docs/meridian.md, "Hand-off"): the arguments the game runs with,
     // and the profile folder the process changes into, as `--game-dir` names on a computer.
-    let launch = launch::take(&home);
+    let mut launch = launch::take(&home);
+    // The stored account, renewed quietly when its Minecraft token ran out: the session file
+    // the engine reads once and deletes (docs/meridian.md, "Sign-in"). Nothing stored, or a
+    // refresh Microsoft refused, starts the game offline as before; the title screen's Sign in
+    // offers the fresh one.
+    if let Some(path) = signin::restore_session(&home) {
+        launch.push("--session-file", &path.to_string_lossy());
+    }
     let game_dir = launch.game_dir(&home);
     if let Err(error) =
         std::fs::create_dir_all(&game_dir).and_then(|()| std::env::set_current_dir(&game_dir))
     {
-        eprintln!("Meridian: cannot use profile {}: {error}", game_dir.display());
+        eprintln!(
+            "Meridian: cannot use profile {}: {error}",
+            game_dir.display()
+        );
         return;
     }
     android::set_launch_args(launch.args());
     // The official Sunrise parts, exactly as the desktop executable registers them
     // (crates/sunrise-official/src/main.rs), then the engine itself. The engine's safe-area
     // hook comes from this shell: the display cutout's insets reach the HUD on a phone
-    // (crates/meridian-android/src/activity.rs).
+    // (crates/meridian-android/src/activity.rs). The sign-in registers its provider, the title
+    // screen's Sign in row and its lang file the same way.
     sunrise_official::register();
     activity::register_meridian_hooks();
+    signin::register();
     sunrise_game::main_with(sunrise_official::BUILTINS);
     eprintln!("Meridian: the engine returned; ending the process");
     exit_process_now();

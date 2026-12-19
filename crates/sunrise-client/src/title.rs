@@ -312,6 +312,9 @@ pub enum Mode {
     Onboarding(Onboarding),
     /// `BanNoticeScreens`: a ConfirmLinkScreen `Gui.addInitialScreens` queued.
     BanNotice(crate::ban_notice::Notice),
+    /// The Microsoft sign-in page, over the registered `sunrise_hooks::signin` provider
+    /// (MERIDIAN PORT; docs/microsoft-account.md).
+    SignIn,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
@@ -323,6 +326,8 @@ pub enum Action {
     /// The Mods screen, the NeoForge-style mod list: what a title screen button opens
     /// (`sunrise_hooks::title::Opens::Mods`).
     Mods,
+    /// The sign-in page (`sunrise_hooks::title::Opens::SignIn`; MERIDIAN PORT).
+    SignIn,
     /// AccessibilityOnboardingScreen's Music & Sounds button.
     Sounds,
     /// The title's bottom text (`PlainTextButton`): `CreditsAndAttributionScreen`.
@@ -413,6 +418,12 @@ pub struct Title {
     ban_queue: std::collections::VecDeque<crate::ban_notice::Notice>,
     /// A ban notice's three buttons as last drawn (`ConfirmLinkScreen`'s row).
     ban_buttons: Cell<[(f32, f32); 3]>,
+    /// The sign-in page's buttons as last drawn (`crate`'s sign-in provider page; MERIDIAN
+    /// PORT). Up to four: the main action, Open in Browser, Copy code, and Cancel/Back.
+    sign_in_buttons: Cell<[(f32, f32); 4]>,
+    /// Whether this page already handed the provider's finished session to the engine's auth,
+    /// so a `Done` state is consumed once (`sunrise_hooks::signin::Provider::session`).
+    sign_in_taken: Cell<bool>,
     backup: Option<mpsc::Receiver<Result<(PathBuf, u64), String>>>,
     backup_shown: Cell<bool>,
     /// The backup a `BackupBeforeUpgrade` asked for opens its world when done; whether it
@@ -664,6 +675,7 @@ impl Mode {
             Self::MultiplayerWarning { .. } => "multiplayer_warning",
             Self::Onboarding(_) => "onboarding",
             Self::BanNotice(_) => "ban_notice",
+            Self::SignIn => "sign_in",
         }
     }
 }
@@ -816,6 +828,8 @@ impl Title {
             mods: 0,
             ban_queue: Default::default(),
             ban_buttons: Cell::new([(0.0, 0.0); 3]),
+            sign_in_buttons: Cell::new([(0.0, 0.0); 4]),
+            sign_in_taken: Cell::new(false),
             backup: None,
             backup_shown: Cell::new(false),
             backup_then_open: None,
@@ -1968,6 +1982,16 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
                     join(&[&notice.title().plain(), &notice.message(now).plain()]),
                 )
             }
+            // The sign-in page (MERIDIAN PORT): its title and the status lines.
+            Mode::SignIn => {
+                let (title, lines) = preset_buttons::sign_in_page();
+                let mut text = title;
+                for (line, _) in lines {
+                    text.push('\n');
+                    text.push_str(&line);
+                }
+                ScreenInfo::new("sign_in", text)
+            }
             Mode::Delete { world } => ScreenInfo::new(
                 "delete_world",
                 join(&[
@@ -2422,6 +2446,42 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
                     121 => Action::CopyText(crate::ban_notice::SUSPENSION_HELP.to_owned()),
                     _ => Action::None,
                 }
+            }
+            // The sign-in page's buttons (MERIDIAN PORT). The id names the row, the row's
+            // meaning comes from the provider's state: the Open and Copy go through the
+            // provider (`open_browser`, `copy_code`), whose platform knows the phone's browser
+            // and clipboard, where `Action::OpenUri`'s desktop opener would fail.
+            (Mode::SignIn, Some(id @ 130..=133)) => {
+                let Some(provider) = sunrise_hooks::signin::engine::provider() else {
+                    return Action::None;
+                };
+                match provider.state() {
+                    sunrise_hooks::signin::State::Idle
+                    | sunrise_hooks::signin::State::Done
+                    | sunrise_hooks::signin::State::Failed { .. } => match id {
+                        130 => {
+                            self.sign_in_taken.set(false);
+                            provider.start();
+                        }
+                        131 => self.activate_mode(Mode::Main),
+                        _ => {}
+                    },
+                    sunrise_hooks::signin::State::Asking
+                    | sunrise_hooks::signin::State::SigningIn => {
+                        if id == 130 {
+                            provider.cancel();
+                        }
+                    }
+                    sunrise_hooks::signin::State::Code { code, url } => match id {
+                        130 => {
+                            provider.open_browser(&url);
+                        }
+                        131 => provider.copy_code(&code),
+                        132 => provider.cancel(),
+                        _ => {}
+                    },
+                }
+                Action::None
             }
             (Mode::Main, Some(4)) => {
                 // TitleScreen.init: SafetyScreen first, unless it was turned off.
@@ -3712,6 +3772,42 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
         };
         self.set_mode(mode);
     }
+    /// Opens the sign-in page (MERIDIAN PORT). With no provider registered, or one that cannot
+    /// sign in, the page stays shut: the added button that opens it does not show then.
+    pub fn open_sign_in(&mut self) {
+        if sunrise_hooks::signin::engine::provider().is_some_and(|p| p.available()) {
+            self.sign_in_taken.set(false);
+            self.set_mode(Mode::SignIn);
+        }
+    }
+    /// Consumes a finished sign-in once (MERIDIAN PORT): the session goes to the engine's auth,
+    /// the same hand the launch options' session file makes (`read_client_auth`), so joining
+    /// online-mode servers works without a restart. The account status fetch (`poll_account`)
+    /// then runs on its own schedule.
+    pub fn poll_sign_in(&mut self) {
+        if !matches!(self.mode, Mode::SignIn) {
+            return;
+        }
+        let Some(provider) = sunrise_hooks::signin::engine::provider() else {
+            return;
+        };
+        if provider.state() != sunrise_hooks::signin::State::Done || self.sign_in_taken.get() {
+            return;
+        }
+        self.sign_in_taken.set(true);
+        let Some(text) = provider.session() else {
+            return;
+        };
+        match crate::auth::AuthSession::parse(&text) {
+            Ok(session) => {
+                crate::auth::set_current(session);
+                // The chat key pair, ready before the first join (read_client_auth's order).
+                crate::auth::prepare_chat_keys(true);
+                self.focused_button = None;
+            }
+            Err(error) => eprintln!("Sunrise: the signed-in session did not parse: {error}"),
+        }
+    }
     /// The account fetches vanilla starts in `Minecraft`'s constructor
     /// (`userPropertiesFuture`, `profileFuture`), run once per launch on a thread, only
     /// for a real online session (offline and demo have none). Their result decides
@@ -3827,6 +3923,13 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
             Mode::Onboarding(_) => self.onboarding_close(),
             // ConfirmScreen.keyPressed: Escape answers no, which runs `next`.
             Mode::BanNotice(_) => self.next_ban_notice(),
+            // ConfirmLinkScreen's no (Escape too) returns to the screen that asked.
+            Mode::SignIn => {
+                if let Some(provider) = sunrise_hooks::signin::engine::provider() {
+                    provider.cancel();
+                }
+                self.activate_mode(Mode::Main);
+            }
             _ => self.set_mode(Mode::Main),
         }
     }

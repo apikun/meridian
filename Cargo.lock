@@ -2386,6 +2386,7 @@ version = "0.1.0"
 dependencies = [
  "jni 0.21.1",
  "libc",
+ "meridian-login",
  "serde",
  "serde_json",
  "sunrise-client-gameplay",
@@ -2393,6 +2394,15 @@ dependencies = [
  "sunrise-official",
  "sunrise-platform",
  "winit",
+]
+
+[[package]]
+name = "meridian-login"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "ureq",
 ]
 
 [[package]]
@@ -6458,6 +6468,8 @@ dependencies = [
  "once_cell",
  "rustls",
  "rustls-pki-types",
+ "serde",
+ "serde_json",
  "socks",
  "url",
  "webpki-roots 0.26.11",

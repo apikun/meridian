@@ -827,6 +827,7 @@ impl crate::game::ClientGame<'_> {
             }
             Mode::Onboarding(_) => json!({ "mode": "accessibility-onboarding" }),
             Mode::BanNotice(_) => json!({ "mode": "ban-notice" }),
+            Mode::SignIn => json!({ "mode": "sign-in" }),
         }
     }
 

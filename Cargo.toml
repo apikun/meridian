@@ -88,8 +88,10 @@ members = [
     "crates/sunrise-mod-deps",
     "crates/sunrise-dependency-rule",
     # MERIDIAN PORT: the Android shell (crates/meridian-android), which boots this engine
-    # from NativeActivity on a phone (docs/meridian.md).
+    # from NativeActivity on a phone (docs/meridian.md), and the Microsoft sign-in it drives
+    # (crates/meridian-login, adapted from meridian-launcher's account flow).
     "crates/meridian-android",
+    "crates/meridian-login",
     "xtask",
 ]
 resolver = "2"

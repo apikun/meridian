@@ -980,6 +980,13 @@ impl Loading {
                 use sunrise_client::clipboard::Clipboard;
                 self.menu.clipboard.set(&text);
             }
+            // The title's sign-in page keeps the title as its owner (MERIDIAN PORT): the screen
+            // opens there and its poll hands the session to the engine's auth.
+            Action::SignIn => {
+                if let Some(title) = self.menu.title.as_mut() {
+                    title.open_sign_in();
+                }
+            }
             Action::DataPacks { dir, selected } => {
                 let resources = self.vanilla_root.clone();
                 let additional = self.options.as_ref().map_or_else(Vec::new, |options| {

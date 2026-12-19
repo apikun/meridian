@@ -36,6 +36,8 @@ impl Title {
 pub enum Opens {
     /// The Mods screen: the installed mods, as NeoForge lists them.
     Mods,
+    /// The sign-in page, over the registered [`crate::signin`] provider (MERIDIAN PORT).
+    SignIn,
 }
 
 /// One button.

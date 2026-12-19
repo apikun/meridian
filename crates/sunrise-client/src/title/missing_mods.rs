@@ -275,6 +275,8 @@ impl Title {
         self.poll_realms();
         self.poll_onboarding(std::time::Instant::now());
         self.poll_account();
+        // MERIDIAN PORT: a finished sign-in hands its session to the engine's auth.
+        self.poll_sign_in();
         self.poll_optimize();
         if !self.backup_shown.get() {
             return;

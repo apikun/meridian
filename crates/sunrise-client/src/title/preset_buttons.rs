@@ -29,6 +29,105 @@ pub(super) fn added_rows_that_fit(h: f32) -> usize {
     ((h - BANNER_BOTTOM - 128.0) / 24.0).floor().max(0.0) as usize
 }
 
+// MERIDIAN PORT: the title screen's sign-in page, over the registered `sunrise_hooks::signin`
+// provider. The page cannot open with no provider (`shown` keeps its added button off), so
+// these answer empty then; every text falls back to English until the shell's lang file loads.
+
+/// The page's title and body lines, the user code's line marked, from the provider's state.
+/// Shared by the draw and the narration.
+pub(crate) fn sign_in_page() -> (String, Vec<(String, bool)>) {
+    let Some(provider) = sunrise_hooks::signin::engine::provider() else {
+        return (String::new(), Vec::new());
+    };
+    let title = lang::get_or("sunrise.meridian.signin.title", "Microsoft sign-in");
+    let mut lines = Vec::new();
+    let account = provider.account_label();
+    let playing = |lines: &mut Vec<(String, bool)>| {
+        if account.is_empty() {
+            lines.push((
+                lang::get_or("sunrise.meridian.signin.offline", "No account is signed in."),
+                false,
+            ));
+        } else {
+            lines.push((
+                translate(
+                    "sunrise.meridian.signin.playing",
+                    "Playing as %s",
+                    &[&account],
+                ),
+                false,
+            ));
+        }
+    };
+    match provider.state() {
+        sunrise_hooks::signin::State::Idle => {
+            playing(&mut lines);
+            lines.push((
+                lang::get_or(
+                    "sunrise.meridian.signin.idle",
+                    "Sign in to play on online-mode servers.",
+                ),
+                false,
+            ));
+        }
+        sunrise_hooks::signin::State::Asking => lines.push((
+            lang::get_or(
+                "sunrise.meridian.signin.asking",
+                "Asking Microsoft for a sign-in code…",
+            ),
+            false,
+        )),
+        sunrise_hooks::signin::State::Code { code, url } => {
+            lines.push((
+                lang::get_or(
+                    "sunrise.meridian.signin.code_hint",
+                    "On any device, open the page and enter the code:",
+                ),
+                false,
+            ));
+            lines.push((code, true));
+            lines.push((url, false));
+        }
+        sunrise_hooks::signin::State::SigningIn => lines.push((
+            lang::get_or("sunrise.meridian.signin.signing_in", "Signing in…"),
+            false,
+        )),
+        sunrise_hooks::signin::State::Done => playing(&mut lines),
+        sunrise_hooks::signin::State::Failed { message } => lines.push((message, false)),
+    }
+    (title, lines)
+}
+
+/// The page's row labels in the order the draw lays them out and `Title::click` resolves them
+/// (ids from 130 on).
+pub(crate) fn sign_in_button_labels() -> Vec<String> {
+    let Some(provider) = sunrise_hooks::signin::engine::provider() else {
+        return Vec::new();
+    };
+    match provider.state() {
+        sunrise_hooks::signin::State::Idle => vec![
+            lang::get_or("sunrise.meridian.signin.start", "Sign in"),
+            lang::get_or("gui.back", "Back"),
+        ],
+        sunrise_hooks::signin::State::Asking | sunrise_hooks::signin::State::SigningIn => {
+            vec![lang::get_or("gui.cancel", "Cancel")]
+        }
+        sunrise_hooks::signin::State::Code { .. } => vec![
+            lang::get_or("chat.link.open", "Open in Browser"),
+            lang::get_or("chat.copy", "Copy to Clipboard"),
+            lang::get_or("gui.cancel", "Cancel"),
+        ],
+        sunrise_hooks::signin::State::Done => vec![
+            lang::get_or("sunrise.meridian.signin.again", "Sign in again"),
+            lang::get_or("gui.back", "Back"),
+        ],
+        sunrise_hooks::signin::State::Failed { .. } => vec![
+            lang::get_or("sunrise.meridian.signin.retry", "Start again"),
+            lang::get_or("gui.back", "Back"),
+        ],
+    }
+}
+
 #[cfg(test)]
 thread_local! {
     /// A test's own title buttons, instead of the game's registered ones: each test runs on its
@@ -54,6 +153,10 @@ pub(super) fn added_action(id: u8) -> Action {
     let i = usize::from(id).checked_sub(usize::from(ADDED_IDS));
     match i.and_then(|i| registered().get(i)).map(|b| b.opens()) {
         Some(sunrise_hooks::title::Opens::Mods) => Action::Mods,
+        // MERIDIAN PORT: the sign-in page over the registered sign-in provider. With none
+        // registered no button can have carried this (`shown` keeps it off), so the action is
+        // still safe to answer.
+        Some(sunrise_hooks::title::Opens::SignIn) => Action::SignIn,
         _ => Action::None,
     }
 }
@@ -701,6 +804,17 @@ impl Title {
                 ]
             }
             Mode::Onboarding(_) => self.onboarding_buttons(w, h),
+            Mode::SignIn => {
+                // The sign-in page's rows (MERIDIAN PORT): the provider's state picks them,
+                // the draw laid out their positions (ConfirmLinkScreen's row, 100 wide).
+                let labels = sign_in_button_labels();
+                let positions = self.sign_in_buttons.get();
+                labels
+                    .iter()
+                    .enumerate()
+                    .map(|(i, label)| b(positions[i].0, positions[i].1, 100.0, label, true, 130 + i as u8))
+                    .collect()
+            }
             Mode::BanNotice(_) => {
                 // ConfirmLinkScreen.addButtons: Open in Browser, Copy to Clipboard, then the
                 // notice's Acknowledge, 100 wide each.

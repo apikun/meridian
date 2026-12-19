@@ -27,6 +27,10 @@ sunrise-platform = { path = "../sunrise-platform" }
 # The Android bridge this crate fills in (the AndroidApp, the launcher hand-off, the touch
 # mapping the event loop consumes).
 sunrise-client-gameplay = { path = "../sunrise-client-gameplay", default-features = false }
+# The Microsoft sign-in the shell drives and the title screen shows (docs/meridian.md,
+# "Sign-in"): the device-code flow and the phone's account store, adapted from
+# meridian-launcher's account module.
+meridian-login = { path = "../meridian-login" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # The workspace patches crates-io winit to third_party/winit ([patch.crates-io]); this only

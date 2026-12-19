@@ -40,6 +40,9 @@ impl crate::game::ClientGame<'_> {
                 self.open_options_at(lp, true, sunrise_client::options_ui::Page::Credits)
             }
             Action::Mods => self.open_options_at(lp, true, sunrise_client::options_ui::Page::Mods),
+            // The sign-in page keeps the title as its owner (MERIDIAN PORT): the screen is
+            // drawn there, its session hand-off runs on the title's poll; no game state moves.
+            Action::SignIn => {}
             Action::OpenUri(uri) => packs::open_uri(&uri),
             Action::CopyText(text) => {
                 use sunrise_client::clipboard::Clipboard;

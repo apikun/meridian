@@ -39,7 +39,9 @@ impl Launch {
                     extra: hand_off.args,
                 },
                 Err(error) => {
-                    eprintln!("Meridian: launch.json is damaged ({error}); the default profile runs");
+                    eprintln!(
+                        "Meridian: launch.json is damaged ({error}); the default profile runs"
+                    );
                     Self::default()
                 }
             },
@@ -53,7 +55,13 @@ impl Launch {
         let name: String = self
             .profile
             .chars()
-            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '_' })
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                    c
+                } else {
+                    '_'
+                }
+            })
             .collect();
         home.join("profiles").join(name)
     }
@@ -68,6 +76,12 @@ impl Launch {
         }
         args.extend(self.extra.iter().cloned());
         args
+    }
+
+    /// Adds one `--key value` pair (the sign-in's `--session-file`; MERIDIAN PORT).
+    pub(crate) fn push(&mut self, key: &str, value: &str) {
+        self.extra.push(key.to_owned());
+        self.extra.push(value.to_owned());
     }
 }
 

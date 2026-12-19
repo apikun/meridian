@@ -30,6 +30,7 @@ pub mod pages;
 pub mod perf;
 mod registry;
 pub mod settings;
+pub mod signin;
 pub mod sound;
 pub mod title;
 pub mod tunnel;
@@ -334,6 +335,7 @@ pub mod engine {
         crate::lang::all();
         crate::mod_rows::engine::all();
         crate::containers::engine::any();
+        let _ = crate::signin::engine::provider();
         crate::title::engine::all();
     }
 

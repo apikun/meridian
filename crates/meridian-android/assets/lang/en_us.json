@@ -1,0 +1,12 @@
+{
+  "sunrise.meridian.signin.button": "Sign in",
+  "sunrise.meridian.signin.title": "Microsoft sign-in",
+  "sunrise.meridian.signin.offline": "No account is signed in.",
+  "sunrise.meridian.signin.playing": "Playing as %s",
+  "sunrise.meridian.signin.idle": "Sign in to play on online-mode servers.",
+  "sunrise.meridian.signin.asking": "Asking Microsoft for a sign-in code…",
+  "sunrise.meridian.signin.code_hint": "On any device, open the page and enter the code:",
+  "sunrise.meridian.signin.signing_in": "Signing in…",
+  "sunrise.meridian.signin.again": "Sign in again",
+  "sunrise.meridian.signin.retry": "Start again"
+}

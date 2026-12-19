@@ -125,6 +125,12 @@ pub mod containers {
     }
 }
 
+/// The sign-in provider a shell drives and the title screen's sign-in page reads
+/// (`sunrise_hooks::signin`; MERIDIAN PORT, docs/microsoft-account.md).
+pub mod signin {
+    pub use sunrise_hooks::signin::{Provider, State, register};
+}
+
 /// The buttons a crate adds to the title screen (docs/layers.md, "Platform registries").
 pub mod title {
     pub use sunrise_hooks::title::{Button, Opens, Refused, Title, register};

@@ -5,9 +5,10 @@
 //!
 //! v1 carries what the engine's [`Hooks`] can ask for on a phone: the display cutout's insets
 //! (`safe_area`) and the screen's fastest refresh rate, which feeds the game's frame pacing once
-//! a hook for it exists. The wider Meridian set (pointer capture, the file pickers, screenshots,
-//! the clipboard, haptics, gyroscope, multicast) waits for matching engine hook points
-//! (docs/meridian.md, "Roadmap"); the Java side already implements all of them.
+//! a hook for it exists. The sign-in (`signin.rs`) adds the browser (`openLink`) and the
+//! clipboard (`copyText`) the device-code flow needs. The rest of the Meridian set (pointer
+//! capture, the file pickers, haptics, gyroscope, multicast) waits for matching engine hook
+//! points (docs/meridian.md, "Roadmap"); the Java side already implements all of them.
 use jni::objects::{JObject, JString, JValue};
 use sunrise_platform::hooks::{Hooks, Insets};
 
@@ -110,8 +111,45 @@ pub(crate) fn vibrate(steps: &[(u32, u8)]) {
     });
 }
 
-/// Reads a Java string for the `with_activity` helpers, shared by future hooks.
-#[allow(dead_code)]
-fn java_string(env: &mut jni::JNIEnv, text: &str) -> jni::errors::Result<JString> {
+/// Reads a Java string for the `with_activity` helpers.
+fn java_string<'local>(
+    env: &mut jni::JNIEnv<'local>,
+    text: &str,
+) -> jni::errors::Result<JString<'local>> {
     env.new_string(text)
+}
+
+/// `MeridianActivity.openLink`: the browser on the sign-in's verification page; false where
+/// no browser can open (the sign-in page's Copy link and the shown URL stay).
+pub(crate) fn open_link(url: &str) -> bool {
+    with_activity(|env, activity| {
+        let url = java_string(env, url)?;
+        env.with_local_frame(4, |env| {
+            env.call_method(
+                activity,
+                "openLink",
+                "(Ljava/lang/String;)Z",
+                &[JValue::Object(&url)],
+            )?
+            .z()
+        })
+    })
+    .unwrap_or(false)
+}
+
+/// `MeridianActivity.copyText`: the sign-in's user code, for pasting it at the verification
+/// page on another device.
+pub(crate) fn copy_text(text: &str) {
+    with_activity(|env, activity| {
+        let text = java_string(env, text)?;
+        env.with_local_frame(4, |env| {
+            env.call_method(
+                activity,
+                "copyText",
+                "(Ljava/lang/String;)V",
+                &[JValue::Object(&text)],
+            )
+            .map(drop)
+        })
+    });
 }

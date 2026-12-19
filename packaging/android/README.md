@@ -34,6 +34,12 @@ Set these environment variables in the process that runs the build.
 | `MERIDIAN_RELEASE_KEY_ALIAS` | Signing key alias in that keystore |
 | `MERIDIAN_RELEASE_STORE_PASS` | Keystore password |
 | `MERIDIAN_RELEASE_KEY_PASS` | Signing key password |
+| `MERIDIAN_MSA_CLIENT_ID` | The Azure app registration's client ID, for Microsoft sign-in (optional; a build without it stays offline) |
+
+`MERIDIAN_MSA_CLIENT_ID` is baked into the release build (`option_env!`) and a run-time
+`MERIDIAN_MSA_CLIENT_ID` overrides it. The registration is Meridian's own, personal Microsoft
+accounts only, with public client flows on — what to register and what Mojang must approve
+afterwards is docs/microsoft-account.md's first section. Never use another project's client ID.
 
 ```powershell
 pwsh -File packaging/android/Build-Apk.ps1 -Release -VersionCode 1 -VersionName 0.1.0
@@ -86,5 +92,6 @@ process. Test rendering, touch, and save/resume separately on a disposable world
 ## What v1 does not do yet
 
 The v1 shell starts the engine and maps touch to pointer input (docs/meridian.md has the full
-list). Microsoft account sign-in on the phone, the touch layout editor, the profile and skins
-screens and wasm mods are the next items; `docs/meridian.md`'s roadmap tracks them.
+list). Microsoft account sign-in on the phone is in (the title screen's Sign in row;
+docs/meridian.md's "Sign-in"): what is still to come is the touch layout editor, the profile and
+skins screens and wasm mods; `docs/meridian.md`'s roadmap tracks them.

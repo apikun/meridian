@@ -888,6 +888,37 @@ impl Title {
                 self.ban_buttons
                     .set([layout.buttons[0], layout.buttons[1], layout.buttons[2]]);
             }
+            // The sign-in page (MERIDIAN PORT): ConfirmLinkScreen's layout over the sign-in
+            // provider's state — title, wrapped body, then its rows of 100-wide buttons.
+            Mode::SignIn => {
+                crate::ui::menu_background_full(batch, atlas, w, h, false);
+                phases(crate::screen_draw::RenderPhase::Background, batch);
+                let (title, lines) = preset_buttons::sign_in_page();
+                let body = lines
+                    .iter()
+                    .map(|(line, _)| line.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let count = preset_buttons::sign_in_button_labels().len().max(1);
+                let layout = crate::confirm_screen::Choice::new(
+                    &atlas.font,
+                    (w, h),
+                    &Text::literal(title),
+                    &Text::literal(body),
+                    count,
+                    100.0,
+                );
+                for (line, x, y) in &layout.lines {
+                    batch.text_styled(atlas, line, *x, *y, u32::MAX, true);
+                }
+                let mut positions = self.sign_in_buttons.get();
+                for (i, (x, y)) in layout.buttons.iter().enumerate() {
+                    if let Some(slot) = positions.get_mut(i) {
+                        *slot = (*x, *y);
+                    }
+                }
+                self.sign_in_buttons.set(positions);
+            }
             Mode::Multiplayer(screen) => screen.draw(
                 atlas,
                 batch,
