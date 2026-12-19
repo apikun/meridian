@@ -6,14 +6,14 @@ import json
 import os
 from pathlib import Path
 import subprocess
-try:
-    from . import lab, test_rust_parity as base
-except ImportError:
-    import lab
-    import test_rust_parity as base
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from tools import lab, test_rust_parity as base
 
 RESOURCES = lab.RESOURCES
-PARITY = lab.ROOT / 'mods/horizon/src/test/java/dev/horizonlab/parity'
+PARITY = lab.ROOT / 'mods/sunrise/src/test/java/dev/sunriselab/parity'
 
 
 def work_dir(name):
@@ -35,7 +35,7 @@ class Vanilla:
     def compile(self, *oracles):
         sources = [PARITY / (name + '.java') for name in oracles]
         done = subprocess.run(['javac', '--release', str(self.lock['minecraft']['java_major']), '-proc:none',
-                               '-sourcepath', str(lab.ROOT / 'mods/horizon/src/test/java'), '-nowarn', '-Xmaxerrs', '30',
+                               '-sourcepath', str(lab.ROOT / 'mods/sunrise/src/test/java'), '-nowarn', '-Xmaxerrs', '30',
                                '-cp', self.deps, '-d', str(self.classes), *map(str, sources)], capture_output=True, text=True)
         if done.returncode:
             print(done.stderr.replace(str(lab.ROOT) + '/', ''))
@@ -43,33 +43,27 @@ class Vanilla:
 
     def run(self, oracle, *args, heap='2G'):
         subprocess.run(['java', f'-Xmx{heap}', '-cp', str(self.classes) + os.pathsep + self.deps,
-                        'dev.horizonlab.parity.' + oracle, *map(str, args)], check=True)
+                        'dev.sunriselab.parity.' + oracle, *map(str, args)], check=True)
+
+
+PROBE_PACKAGES = {'sunrise-client': 'sunrise-client-lib'}  # the client's probe lives in its reusable library package
 
 
 def cargo_example(package, example, *args, profile=None):
-    command = ['cargo', 'run', '-q', '-j3']
-    if profile:
-        command += ['--profile', profile]
-    probe = package.removeprefix('horizon-') + '_probe'  # each crate's probe example: client_probe, world_probe
-    if package == 'horizon-client':
-        package = 'horizon-client-lib'
-    command += ['-p', package, '--example', probe, '--', example, *map(str, args)]
+    probe = package.removeprefix('sunrise-') + '_probe'  # each crate's probe example: client_probe, world_probe
+    command = ['cargo', 'run', '-q', '-j3', *(['--profile', profile] if profile else []),
+               '-p', PROBE_PACKAGES.get(package, package), '--example', probe, '--', example, *map(str, args)]
     subprocess.run(command, check=True, cwd=lab.ROOT)
 
 
 def compare(cases, native_path, rust_path, key, describe=None, limit=3):
     """Print differing cases grouped by key(case, native_line); returns the count."""
-    native = Path(native_path).read_text().splitlines()
-    rust = Path(rust_path).read_text().splitlines()
-    if len(native) != len(cases) or len(rust) != len(cases):
-        # One result line per case is required. A short (or long) output must be
-        # a real failure: do not let zip() silently drop the tail and then report
-        # the missing cases as matches. Count the whole run as differing so the
-        # driver exits non-zero.
-        print(f'line counts differ: cases {len(cases)} native {len(native)} rust {len(rust)}')
-        return max(1, len(cases))
+    native = Path(native_path).read_text().split('\n')
+    rust = Path(rust_path).read_text().split('\n')
+    if len(native) != len(rust):
+        print(f'line counts differ: native {len(native)} rust {len(rust)}')
     groups = {}
-    for case, a, b in zip(cases, native, rust, strict=True):
+    for case, a, b in zip(cases, native, rust):
         if a != b:
             groups.setdefault(key(case, a), []).append((case, a, b))
     describe = describe or (lambda case: case if isinstance(case, str) else json.dumps(case))

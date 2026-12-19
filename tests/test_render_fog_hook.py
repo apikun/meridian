@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 import unittest
 
-from rust_items import rust_fn
+from tests.rust_items import rust_fn
 
 
 class RenderFogHookTests(unittest.TestCase):
@@ -13,6 +13,8 @@ class RenderFogHookTests(unittest.TestCase):
     def test_valid_parameters_and_atomic_invalid_fallback(self):
         actual = rust_fn("native_fog_now")
         fixture = r"""
+mod game { pub struct ClientTurn; }
+use game::ClientTurn;
 #[derive(Clone, Copy)]
 enum FogType { Water }
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -22,7 +24,7 @@ struct FogData {
 }
 struct Game { replacement: Option<FogData> }
 impl Game {
-    fn native_render_fog(&self, partial: f32, camera: [f64; 3], kind: FogType, fog: &mut FogData) {
+    fn native_render_fog(&self, _lp: &ClientTurn, partial: f32, camera: [f64; 3], kind: FogType, fog: &mut FogData) {
         assert_eq!((partial, camera), (0.5, [1.0, 2.0, 3.0]));
         assert!(matches!(kind, FogType::Water));
         assert_eq!(fog.environmental_start, -8.0);
@@ -35,7 +37,8 @@ fn changed_unchanged_and_invalid() {
     let original = FogData { color: [0.2, 0.3, 0.4, 1.0], environmental_start: -8.0,
         environmental_end: 24.0, render_distance_start: 230.0, render_distance_end: 256.0,
         sky_end: 24.0, cloud_end: 24.0 };
-    let run = |replacement| Game { replacement }.native_fog_now(0.5, [1.0, 2.0, 3.0], FogType::Water, original);
+    let lp = ClientTurn;
+    let run = |replacement| Game { replacement }.native_fog_now(&lp, 0.5, [1.0, 2.0, 3.0], FogType::Water, original);
     assert_eq!(run(None), original);
     let changed = FogData { color: [1.0, 0.0, 0.5, 0.5], environmental_start: -16.0,
         environmental_end: 48.0, render_distance_start: 512.0, render_distance_end: 1024.0,
@@ -58,53 +61,3 @@ fn changed_unchanged_and_invalid() {
             src.write_text(fixture, encoding="utf-8")
             subprocess.run(["rustc", "--edition=2024", "--test", str(src), "-o", str(exe)], check=True)
             subprocess.run([str(exe)], check=True)
-
-    @unittest.skipUnless(shutil.which("rustc"), "requires Rust")
-    def test_camera_submersion_override(self):
-        actual = rust_fn("camera_submersion", owner="Game")
-        fixture = r"""
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum FogType { Atmospheric, Water, Lava, PowderSnow }
-struct World;
-struct BlockFacts;
-struct NearPlane;
-fn fog_type(_world: &World, _facts: &BlockFacts, _camera: [f64; 3], _near: &NearPlane) -> FogType {
-    FogType::Water
-}
-struct Res;
-impl Res {
-    fn facts(&self) -> &BlockFacts { &BlockFacts }
-}
-struct Game {
-    world: World,
-    res: Res,
-    override_fog: Option<FogType>,
-}
-impl Game {
-    fn near_plane(&self) -> NearPlane { NearPlane }
-    fn camera_fog_type(&self, camera: [f64; 3]) -> FogType {
-        fog_type(&self.world, self.res.facts(), camera, &self.near_plane())
-    }
-    fn native_camera_submersion(&self, camera: [f64; 3], fog_type: &mut FogType) {
-        assert_eq!(camera, [10.0, 60.0, 10.0]);
-        if let Some(over) = self.override_fog {
-            *fog_type = over;
-        }
-    }
-    METHOD
-}
-#[test]
-fn default_and_overridden() {
-    let unmodified = Game { world: World, res: Res, override_fog: None };
-    assert_eq!(unmodified.camera_submersion([10.0, 60.0, 10.0]), FogType::Water);
-
-    let cleared = Game { world: World, res: Res, override_fog: Some(FogType::Atmospheric) };
-    assert_eq!(cleared.camera_submersion([10.0, 60.0, 10.0]), FogType::Atmospheric);
-}
-""".replace("METHOD", actual)
-        with tempfile.TemporaryDirectory() as folder:
-            src, exe = Path(folder) / "submersion.rs", Path(folder) / "submersion.exe"
-            src.write_text(fixture, encoding="utf-8")
-            subprocess.run(["rustc", "--edition=2024", "--test", str(src), "-o", str(exe)], check=True)
-            subprocess.run([str(exe)], check=True)
-

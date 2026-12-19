@@ -1,57 +1,70 @@
 <p align="center">
-  <img src="docs/media/meridian/north-star.svg" alt="Meridian North Star logo" width="112">
+  <img src="docs/media/banner.webp" alt="Sunrise: the game you know, rebuilt in Rust" width="100%">
 </p>
 
 <h1 align="center">Meridian</h1>
 
 <p align="center">
-  <strong>Minecraft: Java Edition 26.3 on Android, powered by Horizon.</strong><br>
-  An unofficial mobile port with native Vulkan rendering, a touch-first launcher, and customizable on-screen controls.
+  <strong>Minecraft: Java Edition 26.3 on Android, powered by Sunrise.</strong><br>
+  The Meridian phone port — touch-first, no JVM in the game — booting the
+  <a href="https://github.com/sunrise-org/sunrise">Sunrise</a> engine instead of Horizon.
 </p>
 
 <p align="center">
-  <a href="https://github.com/10yukine/meridian/releases/latest"><strong>Download</strong></a> ·
-  <a href="#what-you-can-do"><strong>Features</strong></a> ·
-  <a href="packaging/android/README.md"><strong>Build guide</strong></a> ·
-  <a href="CONTRIBUTING.md"><strong>Contributing</strong></a> ·
-  <a href="https://github.com/10yukine/Meridian/issues"><strong>Report an issue</strong></a>
+  <a href="docs/meridian.md"><strong>The port's architecture</strong></a> ·
+  <a href="packaging/android/README.md"><strong>Build the APK</strong></a> ·
+  <a href="https://github.com/10yukine/meridian"><strong>Upstream Meridian (Horizon)</strong></a> ·
+  <a href="https://github.com/sunrise-org/sunrise"><strong>The engine</strong></a>
 </p>
 
-> [!NOTE]
-> **Meridian 0.1.5 is out:** packs and shaders in Profiles with Modrinth search, OptiFine and FabricSkyBoxes skies and lightmaps, Sunrise content mod imports, and pack downloads that no longer hang Play. Download `meridian-release-arm64-v8a.apk` from the [latest release](https://github.com/10yukine/meridian/releases/latest). Android is the current focus.
+---
 
-<p align="center">
-  <img src="docs/media/meridian/gameplay.png" alt="Meridian running on a Galaxy A32, looking up at a jungle cliff with the on-screen joystick and action buttons visible" width="100%"><br>
-  <sub>Survival gameplay on a Galaxy A32, captured from an Android development build.</sub>
-</p>
+## What this branch is
 
-## What you can do
+A working port of [10yukine/meridian](https://github.com/10yukine/meridian)'s Android shell onto
+[Sunrise](https://github.com/sunrise-org/sunrise), Sunrise's Rust rewrite of Minecraft:
 
-- **Play on your phone.** Start a singleplayer world or play over LAN with another device on the same Wi-Fi.
-- **Make the controls your own.** Choose a joystick or classic D-pad, move and resize buttons, add custom keys, and save separate layouts. You can import Amethyst and Pojav control layouts.
-- **Set up on-device.** Download and prepare the required game files on the phone, manage separate profiles, preview skins in 3D, and install compatible Horizon WebAssembly mods.
-- **Bring your worlds with you.** Import Java Edition worlds, resource packs, and shader packs through Android's file picker. Export saves as ZIP files to back them up or move them to another device.
+- **`crates/meridian-android`** — the phone's entry (`libmeridian.so`). NativeActivity's
+  `android_main` sets the game home, reads the launcher's hand-off, registers the official
+  Sunrise parts and Meridian's own hooks, and starts `sunrise_game::main_with`, the engine's own
+  entry.
+- **Four small `MERIDIAN PORT` patches in the engine** (all `#[cfg(target_os = "android")]`): the
+  event loop accepts the NativeActivity app, fingers dispatch as pointer events, and the startup
+  reads the hand-off arguments. The desktop build is byte-for-byte upstream behavior.
+- **`packaging/android/`** — the manifest, the Java glue (MeridianActivity), the APK build script
+  and the phone test script, adapted from the upstream project's.
+- The **full Sunrise engine**, unchanged otherwise, with its own docs.
 
-<details>
-<summary>See the touch layout editor</summary>
-<br>
-<img src="docs/media/meridian/touch-layout-editor.png" alt="Meridian's touch layout editor with a draggable joystick, action buttons, and size and opacity controls" width="100%">
-</details>
+Everything is described in [docs/meridian.md](docs/meridian.md), with the roadmap (Microsoft
+sign-in on the phone, the touch layout editor, the launcher UI, wasm mods).
 
-## Install and play
+## Try it
 
-You'll need an **ARM64 phone running Android 8.0 or later** with Vulkan support, plus your own copy of **Minecraft: Java Edition**. Meridian has been tested on the Galaxy A14 5G and Galaxy A32.
+```powershell
+# One-time: prepare the game files from your own Java Edition installation.
+$resources = Join-Path $PWD '.local/sunrise-client/26.3'
+cargo run --locked --profile fast -p sunrise-prepare -- --prepare `
+    --minecraft-dir <your .minecraft> --server-jar <server jar> --output $resources
 
-1. Install the APK from the [latest release](https://github.com/10yukine/meridian/releases/latest).
-2. Sign in with the Microsoft account that owns Minecraft: Java Edition. Meridian's app registration is allowlisted by Mojang for Minecraft API access.
-3. On first start, the phone downloads and prepares the game files from Mojang. These files are not part of the APK.
+# Build the APK and install it with the resources on a phone.
+pwsh -File packaging/android/Build-Apk.ps1 -Profile fast
+pwsh -File packaging/android/Test-Phone.ps1 -Resources $resources
+```
 
-To build it yourself, follow the [Android build guide](packaging/android/README.md).
+You need an ARM64 phone running Android 8.0 or later with Vulkan support. Details, signing and
+the release build: [packaging/android/README.md](packaging/android/README.md).
 
-## Credits and license
+## The engine underneath
 
-Meridian is maintained by [Yukine](https://github.com/10yukine) and built on [Horizon](https://playhorizon.dev/), created by Ludovic Marie and the Horizon team. See the [contribution guide](CONTRIBUTING.md) for where to send changes.
+Everything below `crates/sunrise-*` is
+[Sunrise](https://github.com/sunrise-org/sunrise) — the same rules and the same terrain as the
+Java game, checked against it by differential tests, in one native program with no Java. Its
+README, its docs and its roadmap live here unchanged; start at
+[docs/layers.md](docs/layers.md) for how a crate plugs in, and at
+[docs/meridian.md](docs/meridian.md) for how this port plugs in.
 
-The project's original work is licensed under [LGPL-3.0-or-later](LICENSE). Code retained under the [MIT license](LICENSES/MIT.txt) and other third-party terms is documented in the [third-party notices](THIRD_PARTY_NOTICES.md).
+## Licenses
 
-<sub>NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT. Minecraft is a trademark of Mojang Synergies AB. See the <a href="https://www.minecraft.net/en-us/eula">Minecraft EULA</a>.</sub>
+The engine tree keeps Sunrise's PolyForm-Shield license (`LICENSE`). The adapted Meridian files
+(`crates/meridian-android`, `packaging/android/java`) stay under MIT with their original
+notices kept ([details](docs/meridian.md#attribution)).

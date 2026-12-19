@@ -1,8 +1,8 @@
-// Adapted from Starling (https://github.com/starling-client/starling, 5432370d5736,
-// `crates/horizon-client/src/android.rs` and `crates/horizon-client/src/android_lib.rs`), written by
-// Vasysik and the Starling contributors. Copyright (c) 2026 Ludovic Marie and the Horizon
-// contributors, under the same MIT license as Horizon (LICENSE at the repository root).
-// SPDX-License-Identifier: MIT
+// Adapted from 10yukine/meridian's `crates/meridian-android/src/native_mods.rs` (Apache-free MIT
+// header kept below), which itself adapts Starling's `android.rs` and `android_lib.rs`
+// (https://github.com/starling-client/starling, 5432370d5736), written by Vasysik and the
+// Starling contributors. Copyright (c) 2026 Ludovic Marie and the Horizon contributors, under the
+// MIT license (packaging/android/README.md notes the full notice). SPDX-License-Identifier: MIT
 
 //! Android entry forwarding for custom native-mod `libmeridian.so` builds.
 
@@ -33,8 +33,7 @@ pub unsafe extern "C" fn meridian_on_create(
         );
     }
 
-    type OnCreateFn =
-        unsafe extern "C" fn(*mut libc::c_void, *mut libc::c_void, libc::size_t);
+    type OnCreateFn = unsafe extern "C" fn(*mut libc::c_void, *mut libc::c_void, libc::size_t);
     let own: OnCreateFn = ANativeActivity_onCreate;
 
     if let Some(path) = std::env::var_os("MERIDIAN_GAME_LIBRARY")

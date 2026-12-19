@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Kind, area and size labels on pull requests (CONTRIBUTING.md "Pull requests", issues #3859 and #17606).
+"""Kind and area labels on pull requests (CONTRIBUTING.md "Pull requests", issue #3859).
 
-    pr_labels.py event                     one pull request event (pr-labels.yml): its kind, area and size labels
-    pr_labels.py create [--apply]          creates the kind, area and size labels the repository lacks
+    pr_labels.py event                     one pull request event (pr-labels.yml): its kind and area labels
+    pr_labels.py create [--apply]          creates the kind and area labels the repository lacks
     pr_labels.py backfill [--apply]        labels the open pull requests once; prints what it would do without --apply
 
 Kind: the box ticked in the template's "Kind" list, else the title's `kind(area): ` prefix (`fix` and `feat` count as
@@ -12,9 +12,6 @@ never removed.
 `feature` keeps its release meaning (listed under New, docs/release-flow.md).
 Areas: the area labels the title names (`perf(chunks,rendering): ...`), then the paths the pull request changes
 (docs/architecture.md), at most 3, each with a tenth of the changed lines or more. Added, never removed.
-Size: one label from the lines the API reports per changed file (added plus removed) outside Markdown and test files:
-pr_ready's count, but with the moved lines and inline tests it leaves out, which only the diff shows. Set on every
-push; a new size replaces the old one, whoever set it.
 
 The workflow runs on `pull_request_target` from main: this script reads the event file and the API's list of changed
 files, never a pull request's code.
@@ -26,7 +23,6 @@ import os
 import re
 import subprocess
 import sys
-import urllib.parse
 
 # Kind: (the word ticked in the template, the label, its description).
 KINDS = [
@@ -34,52 +30,52 @@ KINDS = [
     ("bug", "bug", "Something isn't working"),
     ("perf", "perf", "Kind: faster, or less memory"),
     ("feature", "feature", "A new feature: listed under New in the release notes (Kira pings for it)"),
-    ("extra", "extra", "Kind: Horizon-only, off by default"),
+    ("extra", "extra", "Kind: Sunrise-only, off by default"),
     ("tooling", "tooling", "Kind: tools, CI, tests, harnesses"),
     ("docs", "documentation", "Improvements or additions to documentation"),
 ]
 KIND_LABELS = {label for _, label, _ in KINDS}
 
-_G = r"crates/horizon-client(?:-render|-core|-input)?/src/"  # the client's crates
-_GAME = _G + r"(?:game/(?:[^/]+/)?)?"
+_G = r"crates/(?:sunrise-client(?:-render|-core|-input|-gameplay)?|sunrise-gameplay(?:-common)?)/src/"
+_GAME = _G + r"(?:(?:cut_layout/)?game/(?:[^/]+/)?)?"
+_SIDE = r"(?:_(?:common|server|client))?"
 # Area: (label, description, the paths). First match wins for each file.
 AREAS = [
-    ("launcher", "Changes the launcher", r"^launcher/"),
     ("mods", "Area: mods, mod SDK, modpack porting",
-     r"^crates/(?:horizon-mod|cargo-horizon-mod|horizon-port-pack)|" + _GAME
-     + r"(?:native_hooks/|(?:mods|mod_content|mod_list|native_\w+)\.rs$)|^docs/(?:mods|native-mods|modpacks)"),
-    ("worldgen", "Area: world generation", r"^crates/horizon-world/src/worldgen/|/vanillagen\.rs$"),
+     r"^crates/(?:sunrise-mod|cargo-sunrise-mod|sunrise-port-pack)|" + _GAME
+     + r"(?:native_hooks/|(?:mods|mod_content|mod_list|native_\w+)" + _SIDE + r"\.rs$)|^docs/(?:mods|native-mods|modpacks)"),
+    ("worldgen", "Area: world generation", r"^crates/sunrise-world/src/worldgen/|/vanillagen\.rs$"),
     ("mobs", "Area: mobs, their AI, spawning and models",
      r"/mobs/|/mobs\.rs$|" + _GAME + r"(?:creatures|natural_spawning|spawners?|dragon|wither|villagers|piglins|golems"
-     r"|raids|llamas|wardens?)\.rs$"),
+     r"|raids|llamas|wardens?)" + _SIDE + r"\.rs$"),
     ("rendering", "Area: the renderer, shaders, models, particles",
-     r"\.wgsl$|/gfx(?:\.rs$|/)|/mesher(?:\.rs$|/)|/lod(?:\.rs$|/)|^crates/(?:horizon-shader|horizon-assets|horizon-hdr)|"
+     r"\.wgsl$|/gfx(?:\.rs$|/)|/mesher(?:\.rs$|/)|/lod(?:\.rs$|/)|^crates/(?:sunrise-shader|sunrise-assets|sunrise-hdr)|"
      + _GAME + r"(?:particles|block_entity_render|item_render|fog|clouds|camera|first_person|render_tick|item_draw"
-     r"|sprites|atlas_sources|mipmap|model_library)\.rs$"),
+     r"|sprites|atlas_sources|mipmap|model_library)" + _SIDE + r"\.rs$"),
     ("server", "Area: dedicated and integrated server, hosting",
-     r"^crates/horizon-server|/dedicated(?:\.rs$|/)|" + _GAME + r"(?:integrated|levels|server_travel)\.rs$"
+     r"^crates/sunrise-server|/dedicated(?:\.rs$|/)|" + _GAME + r"(?:integrated|levels|server_travel)" + _SIDE + r"\.rs$"
      r"|^docs/hosting"),
     ("multiplayer", "Area: protocol, LAN, multiplayer client, friends",
-     r"^crates/(?:horizon-protocol|horizon-friends|horizon-relay)/|/lan/|" + _GAME + r"(?:lan\w*|remote\w*|net)\.rs$"),
+     r"^crates/(?:sunrise-protocol|sunrise-friends|sunrise-relay)/|/lan/|" + _GAME + r"(?:lan\w*|remote\w*|net)" + _SIDE + r"\.rs$"),
     ("saves", "Area: saving and loading worlds",
-     r"^crates/horizon-world/src/(?:region|nbt)\.rs$|/datafix/|" + _GAME
-     + r"(?:save|saving|persist|entity_nbt|block_entity_nbt)\.rs$"),
+     r"^crates/sunrise-world/src/(?:region|nbt)\.rs$|/datafix/|" + _GAME
+     + r"(?:save|saving|persist|entity_nbt|block_entity_nbt)" + _SIDE + r"\.rs$"),
     ("commands", "Area: commands and functions",
-     r"^crates/horizon-command/|/commands(?:\.rs$|/)|" + _GAME + r"(?:scoreboard_cmd|data_cmd|functions"
-     r"|command_blocks)\.rs$"),
+     r"^crates/sunrise-command/|/commands(?:\.rs$|/)|" + _GAME + r"(?:scoreboard_cmd|data_cmd|functions"
+     r"|command_blocks)" + _SIDE + r"\.rs$"),
     ("audio", "Area: sound and music",
-     _GAME + r"(?:audio|sound_\w+|music|ambience|subtitle_hud)\.rs$"),
+     _GAME + r"(?:audio|sound_\w+|music|ambience|subtitle_hud)" + _SIDE + r"\.rs$"),
     ("chunks", "Area: chunk streaming, light, sections, tickets",
      _GAME + r"(?:streaming|chunk|chunk_map|light|world|world_loading|ticket_levels|section\w*|\w+_sections"
-     r"|tick_chunk_membership)\.rs$|^crates/horizon-core/src/paletted"),
+     r"|tick_chunk_membership)" + _SIDE + r"\.rs$|^crates/sunrise-core/src/paletted"),
     ("blocks", "Area: blocks, items, redstone, block entities",
-     r"^crates/horizon-world/src/level/|^crates/horizon-items/|" + _GAME + r"(?:dispenser|machines|moving_pistons"
-     r"|block_entity_ticks|hand|consume|potions|crossbow|trident|fishing|shield|stations|crafting|menu)\.rs$"),
+     r"^crates/sunrise-world/src/level/|^crates/sunrise-items/|" + _GAME + r"(?:dispenser|machines|moving_pistons"
+     r"|block_entity_ticks|hand|consume|potions|crossbow|trident|fishing|shield|stations|crafting|menu)" + _SIDE + r"\.rs$"),
     ("ui", "Area: screens, menus, HUD, chat",
-     r"^crates/horizon-theme/|/title(?:\.rs$|/)|" + _GAME + r"(?:\w+_ui|\w+_screen|screens|screen_draw|ui|hud\w*"
-     r"|chat|tab_list|startup_menu|options|sign_edit|books|containers)\.rs$"),
-    ("website", "Area: what playhorizon.dev reads from this repository",
-     r"^docs/api/|^roadmap/|^README\.md$|^launcher/links\.json$"),
+     r"^crates/sunrise-theme/|/title(?:\.rs$|/)|" + _GAME + r"(?:\w+_ui|\w+_screen|screens|screen_draw|ui|hud\w*"
+     r"|chat|tab_list|startup_menu|options|sign_edit|books|containers)" + _SIDE + r"\.rs$"),
+    ("website", "Area: what playsunrise.net reads from this repository",
+     r"^docs/api/|^roadmap/|^README\.md$"),
 ]
 AREA_RES = [(label, re.compile(paths)) for label, _, paths in AREAS]
 MAX_AREAS = 3
@@ -88,11 +84,6 @@ KIND_LINE = re.compile(r"^\s*[-*]\s*\[([ xX])\]\s*\**`?(\w+)`?", re.M)
 TITLE = re.compile(r"^\s*(\w+)(?:\(([^)]*)\))?\s*:\s*\S")
 TITLE_ALIASES = {"fix": "bug", "feat": "feature"}  # Conventional Commits' words
 AREA_LABELS = {label for label, _, _ in AREAS}
-# Size: (label, the most counted lines it takes, its colour). XL is over the 3000 lines of CONTRIBUTING.md's limit,
-# though this count also has the moved lines and inline tests that pr_ready leaves out.
-SIZES = [("size: XS", 50, "0e8a16"), ("size: S", 150, "5ebd3e"), ("size: M", 500, "fbca04"),
-         ("size: L", 3000, "fe7d37"), ("size: XL", None, "b60205")]
-SIZE_LABELS = {label for label, _, _ in SIZES}
 
 
 def titled(title: str | None) -> tuple[str | None, list[str]]:
@@ -131,25 +122,6 @@ def areas(files: list[tuple[str, int]]) -> list[str]:
             lines[a] = lines.get(a, 0) + max(n, 1)
     big = [a for a, n in sorted(lines.items(), key=lambda kv: -kv[1]) if n * 10 >= total]
     return big[:MAX_AREAS]
-
-
-def counted(path: str) -> bool:
-    """Whether a file's lines count towards a pull request's size: tools/pr_ready.py `reviewed`, kept equal by a test
-    (the workflow checks out this file alone)."""
-    return not path.endswith(".md") and not path.startswith("tests/") and not re.search(
-        r"(^|/)tests?/|/test_\w+\.py$", path)
-
-
-def size_of(files: list[tuple[str, int]]) -> str:
-    """The size label of a change, from (path, changed lines)."""
-    n = sum(lines for path, lines in files if counted(path))
-    return next(label for label, most, _ in SIZES if most is None or n <= most)
-
-
-def size_change(have: set[str], files: list[tuple[str, int]]) -> tuple[str | None, list[str]]:
-    """(size label to add, size labels to remove): exactly one stays."""
-    size = size_of(files)
-    return (None if size in have else size), sorted(have & SIZE_LABELS - {size})
 
 
 def kind_of(body: str | None, title: str | None) -> list[str]:
@@ -200,14 +172,7 @@ class Api:
         gh(*args)
 
     def remove(self, n: int, name: str) -> None:
-        try:
-            gh("api", "-X", "DELETE", f"repos/{self.repo}/issues/{n}/labels/{urllib.parse.quote(name, safe='')}")
-        except RuntimeError as e:
-            if "HTTP 404" not in str(e):  # already gone
-                raise
-
-    def labels(self, n: int) -> set[str]:
-        return set(gh("api", f"repos/{self.repo}/issues/{n}/labels", "--jq", ".[].name").splitlines())
+        gh("api", "-X", "DELETE", f"repos/{self.repo}/issues/{n}/labels/{name}")
 
     def open_pulls(self) -> list[dict]:
         raw = gh("pr", "list", "-R", self.repo, "--state", "open", "--limit", "1000", "--json",
@@ -246,17 +211,11 @@ def event(api) -> int:
     n = ev["pull_request"]["number"]
     files = None if ev.get("action") == "edited" else api.files(n)
     add, remove = plan_event(ev, files)
-    removes = [remove] if remove else []
-    if files is not None:
-        # The labels now, not the event's: two quick pushes would otherwise each leave their own size.
-        size, stale = size_change(api.labels(n), files)
-        add += [size] if size else []
-        removes += stale
-    for name in removes:
-        api.remove(n, name)
+    if remove:
+        api.remove(n, remove)
     if add:
         api.add(n, add)
-    print(f"#{n}: +{add} -{removes}")
+    print(f"#{n}: +{add} -{remove or []}")
     return 0
 
 
@@ -267,7 +226,7 @@ def guess_kind(title: str, body: str | None, files: list[tuple[str, int]]) -> st
     paths = [p for p, _ in files]
     if paths and all(p.endswith(".md") or p.startswith("docs/") for p in paths):
         return "documentation"
-    if paths and all(re.match(r"^(?:tools/|tests/|\.github/|\.githooks/|xtask/|mods/horizon/src/test/)", p)
+    if paths and all(re.match(r"^(?:tools/|tests/|\.github/|\.githooks/|xtask/|mods/sunrise/src/test/)", p)
                      for p in paths):
         return "tooling"
     if re.search(r"^perf\b|\b(?:faster|stutters?|allocations?|fps|mspt)\b", title, re.I):
@@ -277,7 +236,7 @@ def guess_kind(title: str, body: str | None, files: list[tuple[str, int]]) -> st
     return None
 
 
-def backfill(api, apply: bool) -> list[tuple[int, list[str], list[str]]]:
+def backfill(api, apply: bool) -> list[tuple[int, list[str]]]:
     out = []
     for pr in api.open_pulls():
         have = {l["name"] for l in pr["labels"]}
@@ -286,15 +245,10 @@ def backfill(api, apply: bool) -> list[tuple[int, list[str], list[str]]]:
         if not have & KIND_LABELS and (k := guess_kind(pr["title"], pr["body"], files)):
             add.append(k)
         add += [a for a in titled(pr["title"])[1] + areas(files) if a not in have and a not in add]
-        size, stale = size_change(have, files)
-        add += [size] if size else []
-        if add or stale:
-            out.append((pr["number"], add, stale))
+        if add:
+            out.append((pr["number"], add))
             if apply:
-                for name in stale:
-                    api.remove(pr["number"], name)
-                if add:
-                    api.add(pr["number"], add)
+                api.add(pr["number"], add)
     return out
 
 
@@ -302,8 +256,6 @@ def create(api, apply: bool) -> list[str]:
     have = {n.lower() for n in api.existing_labels()}
     todo = [(label, "5319e7", desc) for _, label, desc in KINDS if label not in have]
     todo += [(label, "c5def5", desc) for label, desc, _ in AREAS if label not in have]
-    todo += [(label, color, f"Size: {f'up to {most}' if most else 'over 3000'} changed lines, not counting .md and "
-              "test files") for label, most, color in SIZES if label.lower() not in have]
     for label, color, desc in todo if apply else []:
         api.create_label(label, color, desc)
     return [t[0] for t in todo]
@@ -314,7 +266,7 @@ if __name__ == "__main__":
     if verb == "event" and not rest:
         sys.exit(event(Api(os.environ["REPO"])))
     if verb in ("create", "backfill") and rest in ([], ["--apply"]):
-        api, apply = Api(os.environ.get("REPO", "horizon-rust/horizon")), rest == ["--apply"]
+        api, apply = Api(os.environ.get("REPO", "sunrise-org/sunrise")), rest == ["--apply"]
         for line in (create(api, apply) if verb == "create" else backfill(api, apply)):
             print(line)
         sys.exit(0)

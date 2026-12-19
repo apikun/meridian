@@ -133,19 +133,6 @@ pub trait EventLoopBuilderExtAndroid {
     fn handle_volume_keys(&mut self) -> &mut Self;
 }
 
-/// Horizon's patch: an input event for the app's hook, which answers the events it took (they go
-/// no further) and `None` for the others.
-#[cfg(android_platform)]
-pub type InputHook = fn(&activity::input::InputEvent<'_>) -> Option<activity::InputStatus>;
-
-/// Horizon's patch: give the app each input event before winit does, for what winit 0.30 drops
-/// or makes touches of (a controller's buttons and sticks, a mouse's hover, wheel and buttons).
-/// The first hook set stays.
-#[cfg(android_platform)]
-pub fn set_input_hook(hook: InputHook) {
-    crate::platform_impl::set_input_hook(hook);
-}
-
 impl<T> EventLoopBuilderExtAndroid for EventLoopBuilder<T> {
     fn with_android_app(&mut self, app: AndroidApp) -> &mut Self {
         self.platform_specific.android_app = Some(app);

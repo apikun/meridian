@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""Compare Horizon core operations with both checksum-pinned vanilla game JARs."""
+"""Compare Sunrise core operations with both checksum-pinned vanilla game JARs."""
 
 import argparse
-import collections
 from collections import Counter
 import itertools
 import json
@@ -13,10 +12,11 @@ import random
 import subprocess
 import zipfile
 
-try:
-    from . import lab
-except ImportError:
-    import lab
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from tools import lab
 
 
 def corpus():
@@ -47,7 +47,7 @@ def corpus():
         for length in sorted({0, 1, per_word - 1, per_word, per_word + 1, 63, 64, 65, 4096}):
             yield f"storage {bits} {length} {rng.randrange(-2**63, 2**63)}"
     names = [[], [0], [0xffff], [0xd800], [0xdc00], [0xd800, 0x61, 0xdc00], [0xd83d, 0xde00], [0xdbff, 0xdfff],
-             *[[ord(c) for c in text] for text in ["minecraft:temperature", "octave_-3", "Aa", "BB", "Horizon", "àé中"]],
+             *[[ord(c) for c in text] for text in ["minecraft:temperature", "octave_-3", "Aa", "BB", "Sunrise", "àé中"]],
              *[[0x61] * n for n in [55, 56, 63, 64, 65, 119, 120, 127, 128, 129, 1024]]]
     for scenario in range(2200):
         name = names[scenario % len(names)] if scenario % 3 else [rng.randrange(65536) for _ in range(rng.randrange(160))]
@@ -75,8 +75,8 @@ def verify_artifacts():
     """Authenticate against the lock and the bundled checksums, not generated reports."""
     lock, directory = lab.config()
     manifest_path = directory / "manifest.json"
-    if not lab.manifest_accepted(lock, lab.digest(manifest_path, "sha1")):
-        raise ValueError("Manifest checksum changed; run tools/lab.py prepare")
+    if not lab.manifest_trusted(lock["minecraft"], manifest_path):
+        raise ValueError("The prepared version file is not the pinned one; run tools/lab.py prepare")
     manifest = json.loads(manifest_path.read_text())
     if manifest["id"] != lock["minecraft"]["version"]:
         raise ValueError("Manifest version differs from the lock")
@@ -103,94 +103,7 @@ def verify_artifacts():
     return lock, jars, libraries
 
 
-CONTEXT_LINE_LIMIT = 200
-CONTEXT_BLOCK_LIMIT = 4096  # UTF-8 bytes
-
-
-def _excerpt(text):
-    return text[:CONTEXT_LINE_LIMIT], len(text)
-
-
-def _context_line(stream):
-    """The next line of `stream` as (text cut to the print limit, full length), or None at its end. The
-    rest of a long line is skipped in bounded pieces, so one huge line cannot fill memory."""
-    head = stream.readline(CONTEXT_LINE_LIMIT + 1)
-    if not head:
-        return None
-    total = len(head)
-    if total > CONTEXT_LINE_LIMIT and not head.endswith('\n'):
-        while piece := stream.readline(1 << 16):
-            total += len(piece)
-            if piece.endswith('\n'):
-                break
-    return head[:CONTEXT_LINE_LIMIT], total
-
-
-def _neutralise(text):
-    # GitHub's runner reads `::` at a line's start and the legacy `##[` anywhere on a line as commands.
-    while '##[' in text:
-        text = text.replace('##[', '# #[')
-    while '::' in text:
-        text = text.replace('::', ': :')
-    return text
-
-
-def _show(number, excerpt, marker=' '):
-    # repr escapes control characters (ESC, CR, bidi marks), the indent keeps a line from starting
-    # a command and _neutralise spaces the command sequences, so a trace line cannot run a workflow
-    # command or a terminal escape in a public CI log.
-    if excerpt is None:
-        return f'  {marker} {number:>10}  (end of output)'
-    text, total = excerpt
-    cut = f' ({total - len(text):,} more characters cut)' if total > len(text) else ''
-    return f'  {marker} {number:>10}  {_neutralise(repr(text))}{cut}'
-
-
-def _mismatch_context(line, before, left, right, expected, actual, context):
-    """The block after the first line of a mismatch message, at most CONTEXT_BLOCK_LIMIT UTF-8 bytes.
-    `before` holds excerpts; the two mismatching rows always stay, and over the limit the earliest
-    lines before go first, then the last lines after."""
-    sides = []
-    for side, mismatch, stream in [('vanilla', left, expected), ('Rust', right, actual)]:
-        after = []
-        if mismatch is not None:
-            for _ in range(context):
-                after.append(_context_line(stream))
-                if after[-1] is None:
-                    break
-        sides.append((side, None if mismatch is None else _excerpt(mismatch), after))
-    note = '  (two \'#\' before \'[\' and two \':\' in a row are shown with a space between them)'
-
-    def build(skip_before, keep_after):
-        shown = list(before)[skip_before:]
-        first = line - len(shown)
-        count = f'{len(shown)} of {len(before)} shown' if skip_before else f'{len(shown)}'
-        rows = [f'Matching lines before it ({count}, the same on both sides):' if before else
-                'No matching lines before it.']
-        rows += [_show(first + i, excerpt) for i, excerpt in enumerate(shown)]
-        for side, mismatch, after in sides:
-            rows += [f'{side} from line {line}:', _show(line, mismatch, '>')]
-            rows += [_show(line + i, excerpt) for i, excerpt in enumerate(after[:keep_after], 1)]
-        if skip_before or keep_after < context:
-            rows.append(f'  (context cut to {CONTEXT_BLOCK_LIMIT:,} bytes)')
-        rows.append(note)
-        return '\n' + '\n'.join(rows)
-
-    skip_before, keep_after = 0, context
-    block = build(skip_before, keep_after)
-    while len(block.encode('utf-8')) > CONTEXT_BLOCK_LIMIT and (skip_before < len(before) or keep_after):
-        if skip_before < len(before):
-            skip_before += 1
-        else:
-            keep_after -= 1
-        block = build(skip_before, keep_after)
-    return block
-
-
-def compare(reference, candidate, context=0):
-    # `context` > 0 adds up to that many lines before and after a mismatch to the message. A harness
-    # may switch it on only when its trace lines are events the probe prints (coordinates, state ids,
-    # booleans, fixed words), not rows built from game files: the message lands in public CI logs.
+def compare(reference, candidate):
     # Text mode retains cross-platform universal-newline behavior. Equal chunks
     # avoid a Python loop for every line in multi-gigabyte differential traces.
     count = 0
@@ -208,22 +121,10 @@ def compare(reference, candidate, context=0):
             last = left[-1]
     # Preserve the existing exact first-line mismatch diagnostic. Mismatches are
     # exceptional; successful runs use only the bounded chunk buffers above.
-    # With context the scan decodes with backslashreplace, so a bad byte past the strictly decoded
-    # chunks above cannot hide a located mismatch; everything up to the mismatch was decoded strictly
-    # above. The scan still reads whole lines as before (one enormous line costs what it does today);
-    # only the excerpts kept for the context are capped.
-    errors = 'backslashreplace' if context > 0 else None
-    with reference.open(encoding='utf-8', errors=errors) as expected, \
-            candidate.open(encoding='utf-8', errors=errors) as actual:
-        before = collections.deque(maxlen=context)
+    with reference.open(encoding='utf-8') as expected, candidate.open(encoding='utf-8') as actual:
         for line, (left, right) in enumerate(itertools.zip_longest(expected, actual), 1):
             if left != right:
-                message = f'Parity mismatch at output line {line}: vanilla={left!r}, Rust={right!r}'
-                if context > 0:
-                    message += _mismatch_context(line, before, left, right, expected, actual, context)
-                raise AssertionError(message)
-            if context > 0:
-                before.append(_excerpt(left))
+                raise AssertionError(f'Parity mismatch at output line {line}: vanilla={left!r}, Rust={right!r}')
     raise AssertionError('Parity outputs changed during comparison')
 
 def run(command, **kwargs):
@@ -269,19 +170,19 @@ def main():
     commands = list(corpus())
     inputs = build / "inputs.txt"
     inputs.write_text("\n".join(commands) + "\n", encoding="utf-8")
-    source = lab.ROOT / "mods/horizon/src/test/java/dev/horizonlab/parity/VanillaCoreOracle.java"
-    sources = [source, Path(__file__), *sorted((lab.ROOT / "crates/horizon-core").rglob("*.rs")),
-               lab.ROOT / "crates/horizon-core/Cargo.toml", lab.ROOT / "Cargo.toml", lab.ROOT / "Cargo.lock"]
+    source = lab.ROOT / "mods/sunrise/src/test/java/dev/sunriselab/parity/VanillaCoreOracle.java"
+    sources = [source, Path(__file__), *sorted((lab.ROOT / "crates/sunrise-core").rglob("*.rs")),
+               lab.ROOT / "crates/sunrise-core/Cargo.toml", lab.ROOT / "Cargo.toml", lab.ROOT / "Cargo.lock"]
     tested_sources = source_hashes(sources)
     classes = build / "classes"
     classes.mkdir(exist_ok=True)
     dependency_path = os.pathsep.join(map(str, libraries))
     run(["javac", "--release", str(lock["minecraft"]["java_major"]), "-proc:none",
          "-cp", os.pathsep.join([str(jars["server"]), dependency_path]), "-d", str(classes), str(source)])
-    run(["cargo", "build", "--release", "--bin", "horizon-parity"])
+    run(["cargo", "build", "--profile", "fast", "--bin", "sunrise-parity"])
     # Ask Cargo for its artifact path so custom target directories work too.
     metadata = json.loads(subprocess.check_output(["cargo", "metadata", "--no-deps", "--format-version", "1"], cwd=lab.ROOT, text=True))
-    binary = Path(metadata["target_directory"]) / "release" / ("horizon-parity.exe" if os.name == "nt" else "horizon-parity")
+    binary = Path(metadata["target_directory"]) / "fast" / ("sunrise-parity.exe" if os.name == "nt" else "sunrise-parity")
     candidate = build / "rust.txt"
     with inputs.open("rb") as stdin, candidate.open("wb") as stdout:
         run([str(binary)], stdin=stdin, stdout=stdout)
@@ -289,7 +190,7 @@ def main():
     for side, jar in jars.items():
         reference = build / f"vanilla-{side}.txt"
         run(["java", "-Xmx512M", "-cp", os.pathsep.join([str(classes), str(jar), dependency_path]),
-             "dev.horizonlab.parity.VanillaCoreOracle", str(inputs), str(reference)])
+             "dev.sunriselab.parity.VanillaCoreOracle", str(inputs), str(reference)])
         matched = compare(reference, candidate)
         references.append({"side": side, "jar_sha256": lab.digest(jar, "sha256"),
                            "output_sha256": lab.digest(reference, "sha256"), "matched_output_lines": matched})

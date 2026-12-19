@@ -1,165 +1,184 @@
-                   GNU LESSER GENERAL PUBLIC LICENSE
-                       Version 3, 29 June 2007
+Required Notice: Copyright The Sunrise contributors (https://github.com/sunrise-org/sunrise)
+Licensor Line of Business: Sunrise, a Minecraft-compatible game client, server and launcher (https://github.com/sunrise-org/sunrise)
 
- Copyright (C) 2007 Free Software Foundation, Inc. <https://fsf.org/>
- Everyone is permitted to copy and distribute verbatim copies
- of this license document, but changing it is not allowed.
+# Sunrise Additional Terms 1.0
 
+These terms apply together with the PolyForm Shield License 1.0.0 below ("Shield"). Each contributor is the
+licensor of their own contribution and offers it under Shield with these terms. These terms add permissions
+to Shield and take nothing away from it.
 
-  This version of the GNU Lesser General Public License incorporates
-the terms and conditions of version 3 of the GNU General Public
-License, supplemented by the additional permissions listed below.
+## 1. Scope
 
-  0. Additional Definitions.
+"The software" means everything in this repository except:
 
-  As used herein, "this License" refers to version 3 of the GNU Lesser
-General Public License, and the "GNU GPL" refers to version 3 of the GNU
-General Public License.
+a. what was already in it at commit de8b4e2526df9d7f611515b78123a26a3914176f, the last code taken from
+   Horizon and ari's fork. That stays under the licences it had there: the MIT licence in
+   LICENSES/MIT-Horizon.txt, or for third-party parts the licence THIRD_PARTY_NOTICES.md names. Only later
+   changes to it are the software.
+b. code taken later from other projects, which LICENSES/IMPORTS lists with its source and licence.
 
-  "The Library" refers to a covered work governed by this License,
-other than an Application or a Combined Work as defined below.
+"The Project" means Sunrise as developed at https://github.com/sunrise-org/sunrise, or at the place its
+GOVERNANCE.md names as its successor.
 
-  An "Application" is any work that makes use of an interface provided
-by the Library, but which is not otherwise based on the Library.
-Defining a subclass of a class defined by the Library is deemed a mode
-of using an interface provided by the Library.
+"Your group" means you, your affiliates, and anyone who can publish or sign releases of a fork, or of a
+product the fork is shipped in or started from, or who shares with you in money made from either.
 
-  A "Combined Work" is a work produced by combining or linking an
-Application with the Library.  The particular version of the Library
-with which the Combined Work was made is also called the "Linked
-Version".
+## 2. Always allowed
 
-  The "Minimal Corresponding Source" for a Combined Work means the
-Corresponding Source for the Combined Work, excluding any source code
-for portions of the Combined Work that, considered in isolation, are
-based on the Application, and not on the Linked Version.
+None of the following counts as competing under Shield's Noncompete, whoever does it, a fork's own makers
+included, and whether or not they charge for it:
 
-  The "Corresponding Application Code" for a Combined Work means the
-object code and/or source code for the Application, including any data
-and utility programs needed for reproducing the Combined Work from the
-Application, but excluding the System Libraries of the Combined Work.
+a. Playing, and running, hosting or renting out game servers, changed for your own operation or not,
+   including selling things on them.
+b. Making and sharing mods, plugins, packs, shaders and tools that run inside the software or a fork allowed
+   by section 3, or work with it through its mod API, network protocol or file formats. They may contain
+   whatever the Project's SDK, templates and build tools put into them, but not the game itself, and need not
+   carry these terms or the Required Notice for it.
+c. Videos, streams, guides, reviews and links about the software or about a fork.
+d. Carrying copies for others without changing them, charging for them or passing them off as your own:
+   code hosts, package registries, app stores, mirrors. The ads and sign-ins such a carrier applies to
+   everything it carries do not count against a fork or server build it carries, unless those who make it
+   take a share of the money from them.
+e. The Project itself, for as long as it meets 3a to 3d. For the Project, Shield's 32 days to fix apply to
+   the first and the second violation it is notified of, not only the first. Notices about the same violation
+   count once, and a notice reaches the Project as an issue opened in its repository.
+f. Handing dedicated server software to others, for as long as it costs nothing to get or use, getting it is
+   not gated by ads or sign-ups, and it meets 3a and 3e as a fork would. A dedicated server serves the game
+   to clients over the network and cannot itself be used to play. Charging to run or host one is covered
+   by 2a.
 
-  1. Exception to Section 3 of the GNU GPL.
+## 3. Free forks
 
-  You may convey a covered work under sections 3 and 4 of this License
-without being bound by section 3 of the GNU GPL.
+You may also provide a product that Shield's Noncompete would otherwise forbid, such as a fork, a port to
+another platform or a build tuned for particular hardware (a "fork"). Doing so is a permitted purpose for as
+long as all of these hold:
 
-  2. Conveying Modified Versions.
+a. Open. Every part of the fork that is the software or based on it, your changes included, is offered to
+   everyone under Shield with these terms. The complete source for each build you release is public, free of
+   charge and without sign-up, from the day of that release. You may leave out a platform maker's SDK that
+   you are not allowed to publish.
+b. Free. The fork, its builds, updates and features cost nothing, and getting them is not gated by ads,
+   sign-ups or payment. Nothing in the fork, or on the page your group offers it from, advertises, sells or
+   unlocks anything paid: no ads, sponsor or paid placement, shop, paid cosmetics, pay-to-win, tiers or early
+   access. Outside servers, and mods the player added themselves, are not part of the fork, whatever they
+   sell. Your group takes no payment for the fork or for anything in it, and does not sell or trade its
+   users' data. Donations under 3c, and what section 2 allows, are not payment for the fork.
+c. Donations. People may give money to those who make the fork. An ask for it is a plain link or button. It
+   never interrupts: no pop-up, notification, timer, or screen the user has to close or wait through. It
+   gates nothing, and giving gets the giver nothing in the fork.
+d. Whole product. 3b and 3c also apply to everything your group ships the fork in or with, and to any client,
+   launcher or installer of your group's that installs, starts or updates it. One counts as your group's when it
+   is named or branded after the fork, or is published from the same account, organization or signing key, or
+   from a domain your group controls. A server that the fork contains, starts or needs for single-player play is
+   part of the fork.
+e. Own identity. The fork states that it is based on Sunrise and links to
+   https://github.com/sunrise-org/sunrise. If its name contains "Sunrise", it also states that it is
+   unofficial, and the word "unofficial" (or its translation) appears beside the name on its download page
+   or store listing and on its title or about screen. It does not use the Project's logo or icon as its own, and it does not use the Project's sign-in,
+   update, telemetry or signing services unless the Project's published policy allows it.
 
-  If you modify a copy of the Library, and, in your modifications, a
-facility refers to a function or data to be supplied by an Application
-that uses the facility (other than as an argument passed when the
-facility is invoked), then you may convey a copy of the modified
-version:
+If you stop meeting these conditions, this permission no longer covers what you do from then on, and Shield's
+Violations section applies. Other people's rights are not affected.
 
-   a) under this License, provided that you make a good faith effort to
-   ensure that, in the event an Application does not supply the
-   function or data, the facility still operates, and performs
-   whatever part of its purpose remains meaningful, or
+## 4. Same terms downstream
 
-   b) under the GNU GPL, with none of the additional permissions of
-   this License applicable to that copy.
+Everyone who receives the software, inside a fork or any other way, receives it from its licensors under
+Shield with these terms. Nobody can pass it on under other terms, and putting it into a product under another
+licence does not change this.
 
-  3. Object Code Incorporating Material from Library Header Files.
+## 5. Later versions
 
-  The object code form of an Application may incorporate material from
-a header file that is part of the Library.  You may convey such object
-code under terms of your choice, provided that, if the incorporated
-material is not limited to numerical parameters, data structure
-layouts and accessors, or small macros, inline functions and templates
-(ten or fewer lines in length), you do both of the following:
+The Project may publish later versions of these terms only by the decision its GOVERNANCE.md requires for a
+licence change. A later version may make the wording clearer or add permissions. It may never allow a competing
+product that fails 3a, 3b or 3d, never allow dedicated server software to be sold, and never add rights that not
+everyone gets. You may use the software under the version it came with or any later one.
 
-   a) Give prominent notice with each copy of the object code that the
-   Library is used in it and that the Library and its use are
-   covered by this License.
+# PolyForm Shield License 1.0.0
 
-   b) Accompany the object code with a copy of the GNU GPL and this license
-   document.
+<https://polyformproject.org/licenses/shield/1.0.0>
 
-  4. Combined Works.
+## Acceptance
 
-  You may convey a Combined Work under terms of your choice that,
-taken together, effectively do not restrict modification of the
-portions of the Library contained in the Combined Work and reverse
-engineering for debugging such modifications, if you also do each of
-the following:
+In order to get any license under these terms, you must agree to them as both strict obligations and conditions to all your licenses.
 
-   a) Give prominent notice with each copy of the Combined Work that
-   the Library is used in it and that the Library and its use are
-   covered by this License.
+## Copyright License
 
-   b) Accompany the Combined Work with a copy of the GNU GPL and this license
-   document.
+The licensor grants you a copyright license for the software to do everything you might do with the software that would otherwise infringe the licensor's copyright in it for any permitted purpose.  However, you may only distribute the software according to [Distribution License](#distribution-license) and make changes or new works based on the software according to [Changes and New Works License](#changes-and-new-works-license).
 
-   c) For a Combined Work that displays copyright notices during
-   execution, include the copyright notice for the Library among
-   these notices, as well as a reference directing the user to the
-   copies of the GNU GPL and this license document.
+## Distribution License
 
-   d) Do one of the following:
+The licensor grants you an additional copyright license to distribute copies of the software.  Your license to distribute covers distributing the software with changes and new works permitted by [Changes and New Works License](#changes-and-new-works-license).
 
-       0) Convey the Minimal Corresponding Source under the terms of this
-       License, and the Corresponding Application Code in a form
-       suitable for, and under terms that permit, the user to
-       recombine or relink the Application with a modified version of
-       the Linked Version to produce a modified Combined Work, in the
-       manner specified by section 6 of the GNU GPL for conveying
-       Corresponding Source.
+## Notices
 
-       1) Use a suitable shared library mechanism for linking with the
-       Library.  A suitable mechanism is one that (a) uses at run time
-       a copy of the Library already present on the user's computer
-       system, and (b) will operate properly with a modified version
-       of the Library that is interface-compatible with the Linked
-       Version.
+You must ensure that anyone who gets a copy of any part of the software from you also gets a copy of these terms or the URL for them above, as well as copies of any plain-text lines beginning with `Required Notice:` that the licensor provided with the software.  For example:
 
-   e) Provide Installation Information, but only if you would otherwise
-   be required to provide such information under section 6 of the
-   GNU GPL, and only to the extent that such information is
-   necessary to install and execute a modified version of the
-   Combined Work produced by recombining or relinking the
-   Application with a modified version of the Linked Version. (If
-   you use option 4d0, the Installation Information must accompany
-   the Minimal Corresponding Source and Corresponding Application
-   Code. If you use option 4d1, you must provide the Installation
-   Information in the manner specified by section 6 of the GNU GPL
-   for conveying Corresponding Source.)
+> Required Notice: Copyright Yoyodyne, Inc. (http://example.com)
 
-  5. Combined Libraries.
+## Changes and New Works License
 
-  You may place library facilities that are a work based on the
-Library side by side in a single library together with other library
-facilities that are not Applications and are not covered by this
-License, and convey such a combined library under terms of your
-choice, if you do both of the following:
+The licensor grants you an additional copyright license to make changes and new works based on the software for any permitted purpose.
 
-   a) Accompany the combined library with a copy of the same work based
-   on the Library, uncombined with any other library facilities,
-   conveyed under the terms of this License.
+## Patent License
 
-   b) Give prominent notice with the combined library that part of it
-   is a work based on the Library, and explaining where to find the
-   accompanying uncombined form of the same work.
+The licensor grants you a patent license for the software that covers patent claims the licensor can license, or becomes able to license, that you would infringe by using the software.
 
-  6. Revised Versions of the GNU Lesser General Public License.
+## Noncompete
 
-  The Free Software Foundation may publish revised and/or new versions
-of the GNU Lesser General Public License from time to time. Such new
-versions will be similar in spirit to the present version, but may
-differ in detail to address new problems or concerns.
+Any purpose is a permitted purpose, except for providing any product that competes with the software or any product the licensor or any of its affiliates provides using the software.
 
-  Each version is given a distinguishing version number. If the
-Library as you received it specifies that a certain numbered version
-of the GNU Lesser General Public License "or any later version"
-applies to it, you have the option of following the terms and
-conditions either of that published version or of any later version
-published by the Free Software Foundation. If the Library as you
-received it does not specify a version number of the GNU Lesser
-General Public License, you may choose any version of the GNU Lesser
-General Public License ever published by the Free Software Foundation.
+## Competition
 
-  If the Library as you received it specifies that a proxy can decide
-whether future versions of the GNU Lesser General Public License shall
-apply, that proxy's public statement of acceptance of any version is
-permanent authorization for you to choose that version for the
-Library.
+Goods and services compete even when they provide functionality through different kinds of interfaces or for different technical platforms.  Applications can compete with services, libraries with plugins, frameworks with development tools, and so on, even if they're written in different programming languages or for different computer architectures.  Goods and services compete even when provided free of charge.  If you market a product as a practical substitute for the software or another product, it definitely competes.
+
+## New Products
+
+If you are using the software to provide a product that does not compete, but the licensor or any of its affiliates brings your product into competition by providing a new version of the software or another product using the software, you may continue using versions of the software available under these terms beforehand to provide your competing product, but not any later versions.
+
+## Discontinued Products
+
+You may begin using the software to compete with a product or service that the licensor or any of its affiliates has stopped providing, unless the licensor includes a plain-text line beginning with `Licensor Line of Business:` with the software that mentions that line of business.  For example:
+
+> Licensor Line of Business: YoyodyneCMS Content Management System (http://example.com/cms)
+
+## Sales of Business
+
+If the licensor or any of its affiliates sells a line of business developing the software or using the software to provide a product, the buyer can also enforce [Noncompete](#noncompete) for that product.
+
+## Fair Use
+
+You may have "fair use" rights for the software under the law. These terms do not limit them.
+
+## No Other Rights
+
+These terms do not allow you to sublicense or transfer any of your licenses to anyone else, or prevent the licensor from granting licenses to anyone else.  These terms do not imply any other licenses.
+
+## Patent Defense
+
+If you make any written claim that the software infringes or contributes to infringement of any patent, your patent license for the software granted under these terms ends immediately. If your company makes such a claim, your patent license ends immediately for work on behalf of your company.
+
+## Violations
+
+The first time you are notified in writing that you have violated any of these terms, or done anything with the software not covered by your licenses, your licenses can nonetheless continue if you come into full compliance with these terms, and take practical steps to correct past violations, within 32 days of receiving notice.  Otherwise, all your licenses end immediately.
+
+## No Liability
+
+***As far as the law allows, the software comes as is, without any warranty or condition, and the licensor will not be liable to you for any damages arising out of these terms or the use or nature of the software, under any kind of legal claim.***
+
+## Definitions
+
+The **licensor** is the individual or entity offering these terms, and the **software** is the software the licensor makes available under these terms.
+
+A **product** can be a good or service, or a combination of them.
+
+**You** refers to the individual or entity agreeing to these terms.
+
+**Your company** is any legal entity, sole proprietorship, or other kind of organization that you work for, plus all its affiliates.
+
+**Affiliates** means the other organizations than an organization has control over, is under the control of, or is under common control with.
+
+**Control** means ownership of substantially all the assets of an entity, or the power to direct its management and policies by vote, contract, or otherwise.  Control can be direct or indirect.
+
+**Your licenses** are all the licenses granted to you for the software under these terms.
+
+**Use** means anything you do with the software requiring one of your licenses.

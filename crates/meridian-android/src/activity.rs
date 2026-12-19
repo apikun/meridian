@@ -1,16 +1,50 @@
-// Copyright (c) 2026 Ludovic Marie and the Horizon contributors.
-// SPDX-License-Identifier: MIT
-//! Calls into `MeridianActivity` (`packaging/android/java`), for what the NDK can't do. Adapted
-//! from Starling's `with_activity` and `capture_pointer` (`crates/horizon-client/src/android.rs`)
-//! at 5432370d5736.
+//! What the NDK cannot do, `MeridianActivity` (`packaging/android/java`) does, reached over JNI;
+//! and what the engine asks of its platform, the shell answers through `sunrise_platform::hooks`
+//! (docs/layers.md, "How a Sunrise crate plugs in"). Adapted from 10yukine/meridian's
+//! `crates/meridian-android/src/activity.rs`, which credits Starling's `android.rs`.
+//!
+//! v1 carries what the engine's [`Hooks`] can ask for on a phone: the display cutout's insets
+//! (`safe_area`) and the screen's fastest refresh rate, which feeds the game's frame pacing once
+//! a hook for it exists. The sign-in (`signin.rs`) adds the browser (`openLink`) and the
+//! clipboard (`copyText`) the device-code flow needs. The rest of the Meridian set (pointer
+//! capture, the file pickers, haptics, gyroscope, multicast) waits for matching engine hook
+//! points (docs/meridian.md, "Roadmap"); the Java side already implements all of them.
 use jni::objects::{JObject, JString, JValue};
+use sunrise_platform::hooks::{Hooks, Insets};
 
-/// Runs `f` with the activity on the calling thread, which stays attached to the VM. None before
-/// the game starts, or when the call threw (the exception is logged and cleared).
+/// The shell's in-game part: registered like any Sunrise crate's hooks, before the game starts.
+pub(crate) static MERIDIAN_HOOKS: MeridianHooks = MeridianHooks;
+
+struct MeridianHooks;
+
+impl Hooks for MeridianHooks {
+    /// The physical pixels the display cutout reserves, so the HUD keeps clear of the camera.
+    fn safe_area(&self, _target: [u32; 2]) -> Option<Insets> {
+        let [left, top, right, bottom] = safe_insets();
+        let inset = left.max(top).max(right).max(bottom);
+        (inset > 0).then_some(Insets {
+            left,
+            top,
+            right,
+            bottom,
+        })
+    }
+}
+
+/// Registers the shell's part with the engine's hook registry. Panics are fine here: nothing has
+/// started yet, and Android reports them through logcat.
+pub(crate) fn register_meridian_hooks() {
+    if let Err(error) = sunrise_platform::hooks::register(&MERIDIAN_HOOKS) {
+        eprintln!("Meridian: the Android hooks did not register: {error}");
+    }
+}
+
+/// Runs `f` with the activity on the calling thread, which stays attached to the VM. None when
+/// the call threw (the exception is logged and cleared).
 fn with_activity<R>(
     f: impl FnOnce(&mut jni::JNIEnv, &JObject) -> jni::errors::Result<R>,
 ) -> Option<R> {
-    let app = horizon_client::ANDROID_APP.get()?;
+    let app = sunrise_client_gameplay::game::android::android_app()?;
     // SAFETY: the VM and the activity are NativeActivity's, alive as long as the process; the
     // activity is a global reference, which this neither deletes nor keeps.
     let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) }.ok()?;
@@ -24,88 +58,8 @@ fn with_activity<R>(
     result.ok()
 }
 
-/// `MeridianActivity.capturePointer`: captured, the mouse's pointer hides and its moves come as
-/// relative motion (`input.rs`).
-pub(crate) fn capture_pointer(capture: bool) {
-    with_activity(|env, activity| {
-        env.call_method(activity, "capturePointer", "(Z)V", &[JValue::Bool(u8::from(capture))])
-            .map(drop)
-    });
-}
-
-/// `MeridianActivity.openLink`: the browser on an https:// page; false where none can.
-pub(crate) fn open_link(url: &str) -> bool {
-    with_activity(|env, activity| {
-        let url = env.new_string(url)?;
-        env.call_method(activity, "openLink", "(Ljava/lang/String;)Z", &[JValue::Object(&url)])?
-            .z()
-    })
-    .unwrap_or(false)
-}
-
-/// `MeridianActivity.pickSkin`: the system's file picker for a PNG skin; false where none opens.
-pub(crate) fn pick_skin() -> bool {
-    with_activity(|env, activity| env.call_method(activity, "pickSkin", "()Z", &[])?.z())
-        .unwrap_or(false)
-}
-
-/// `MeridianActivity.pickImport`: the system's file picker for an importable file; false where none opens.
-pub(crate) fn pick_import(mime: &str, dest_name: &str, max_bytes: u64) -> bool {
-    with_activity(|env, activity| {
-        let mime = env.new_string(mime)?;
-        let dest = env.new_string(dest_name)?;
-        env.call_method(
-            activity,
-            "pickImport",
-            "(Ljava/lang/String;Ljava/lang/String;J)Z",
-            &[
-                JValue::Object(&mime),
-                JValue::Object(&dest),
-                JValue::Long(max_bytes as i64),
-            ],
-        )?
-        .z()
-    })
-    .unwrap_or(false)
-}
-
-/// `MeridianActivity.saveScreenshot`: copies a saved PNG screenshot into Android's Pictures/Meridian gallery.
-pub(crate) fn save_screenshot(path: &str) -> bool {
-    with_activity(|env, activity| {
-        let path = env.new_string(path)?;
-        env.call_method(
-            activity,
-            "saveScreenshot",
-            "(Ljava/lang/String;)Z",
-            &[JValue::Object(&path)],
-        )?
-        .z()
-    })
-    .unwrap_or(false)
-}
-
-/// `MeridianActivity.copyText`: `text` on the clipboard.
-pub(crate) fn copy_text(text: &str) {
-    with_activity(|env, activity| {
-        let text = env.new_string(text)?;
-        env.call_method(
-            activity,
-            "copyText",
-            "(Ljava/lang/String;)V",
-            &[JValue::Object(&text)],
-        )
-        .map(drop)
-    });
-}
-
-/// `MeridianActivity.imeHeight`: how far the on-screen keyboard covers the window, in pixels.
-pub(crate) fn ime_height() -> u32 {
-    with_activity(|env, activity| env.call_method(activity, "imeHeight", "()I", &[])?.i())
-        .map_or(0, |pixels| pixels.max(0) as u32)
-}
-
 /// `MeridianActivity.safeInsets`: the display cutout's insets (left, top, right, bottom), pixels.
-pub(crate) fn safe_insets() -> [u32; 4] {
+fn safe_insets() -> [u32; 4] {
     // Asked every event-loop pass on a thread that stays attached: the array goes with a local
     // frame of its own.
     with_activity(|env, activity| {
@@ -119,33 +73,20 @@ pub(crate) fn safe_insets() -> [u32; 4] {
     .map_or([0; 4], |insets| insets.map(|pixels| pixels.max(0) as u32))
 }
 
-/// `MeridianActivity.exitReasons`: why the app's earlier processes ended, for a diagnostic report.
-pub(crate) fn exit_reasons() -> String {
-    with_activity(|env, activity| {
-        env.with_local_frame(4, |env| {
-            let text =
-                env.call_method(activity, "exitReasons", "()Ljava/lang/String;", &[])?.l()?;
-            if text.is_null() {
-                return Ok(String::new());
-            }
-            Ok(String::from(env.get_string(&JString::from(text))?))
-        })
+/// `MeridianActivity.maxRefreshRate`: fastest display refresh rate (Hz), cached once per process.
+#[allow(dead_code)] // carried for the frame-pacing hook the engine adds next
+pub(crate) fn max_refresh_rate() -> f32 {
+    static RATE: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *RATE.get_or_init(|| {
+        with_activity(|env, activity| env.call_method(activity, "maxRefreshRate", "()F", &[])?.f())
+            .filter(|&hz| hz.is_finite() && hz > 0.0)
+            .unwrap_or(60.0)
     })
-    .unwrap_or_default()
-}
-
-/// `MeridianActivity.shareFile`: the share sheet for the diagnostic ZIP at `path`; false where the
-/// activity won't serve it.
-pub(crate) fn share_file(path: &str) -> bool {
-    with_activity(|env, activity| {
-        let path = env.new_string(path)?;
-        env.call_method(activity, "shareFile", "(Ljava/lang/String;)Z", &[JValue::Object(&path)])?
-            .z()
-    })
-    .unwrap_or(false)
 }
 
 /// `MeridianActivity.vibrate`: the phone's motor through `steps` of (milliseconds, strength).
+/// Kept for the engine hook that plays block-break and hit haptics (docs/meridian.md).
+#[allow(dead_code)]
 pub(crate) fn vibrate(steps: &[(u32, u8)]) {
     // The thread stays attached, so the two arrays go with a local frame of their own.
     with_activity(|env, activity| {
@@ -170,82 +111,45 @@ pub(crate) fn vibrate(steps: &[(u32, u8)]) {
     });
 }
 
-/// `MeridianActivity.tick`: the phone's key-press haptic.
-pub(crate) fn tick() {
-    with_activity(|env, activity| env.call_method(activity, "tick", "()V", &[]).map(drop));
+/// Reads a Java string for the `with_activity` helpers.
+fn java_string<'local>(
+    env: &mut jni::JNIEnv<'local>,
+    text: &str,
+) -> jni::errors::Result<JString<'local>> {
+    env.new_string(text)
 }
 
-/// `MeridianActivity.multicast`: takes or gives back the Wi-Fi multicast lock (LAN discovery).
-pub(crate) fn multicast(on: bool) {
+/// `MeridianActivity.openLink`: the browser on the sign-in's verification page; false where
+/// no browser can open (the sign-in page's Copy link and the shown URL stay).
+pub(crate) fn open_link(url: &str) -> bool {
     with_activity(|env, activity| {
-        env.call_method(activity, "multicast", "(Z)V", &[JValue::Bool(u8::from(on))]).map(drop)
-    });
-}
-
-/// `MeridianActivity.gyroscope`: starts or stops the gyroscope; false when the phone has none.
-pub(crate) fn gyroscope(on: bool) -> bool {
-    with_activity(|env, activity| {
-        env.call_method(activity, "gyroscope", "(Z)Z", &[JValue::Bool(u8::from(on))])?
+        let url = java_string(env, url)?;
+        env.with_local_frame(4, |env| {
+            env.call_method(
+                activity,
+                "openLink",
+                "(Ljava/lang/String;)Z",
+                &[JValue::Object(&url)],
+            )?
             .z()
+        })
     })
     .unwrap_or(false)
 }
 
-/// `MeridianActivity.gyroscope` and `takeGyro` are adapted from Starling's `android.rs` calls of
-/// the same names. `takeGyro`: what the gyroscope turned since the last call (radians about the
-/// device's x and y) and the display's rotation. Asked every frame, so its array goes with a
-/// local frame of its own.
-pub(crate) fn take_gyro() -> Option<[f32; 3]> {
+/// `MeridianActivity.copyText`: the sign-in's user code, for pasting it at the verification
+/// page on another device.
+pub(crate) fn copy_text(text: &str) {
     with_activity(|env, activity| {
+        let text = java_string(env, text)?;
         env.with_local_frame(4, |env| {
-            let turned = env.call_method(activity, "takeGyro", "()[F", &[])?.l()?;
-            let mut out = [0.0f32; 3];
-            env.get_float_array_region(&jni::objects::JFloatArray::from(turned), 0, &mut out)?;
-            Ok(out)
+            env.call_method(
+                activity,
+                "copyText",
+                "(Ljava/lang/String;)V",
+                &[JValue::Object(&text)],
+            )
+            .map(drop)
         })
-    })
-}
-
-/// `MeridianActivity.restart`: the app starts again in a fresh process once this one ends.
-pub(crate) fn restart() {
-    with_activity(|env, activity| env.call_method(activity, "restart", "()V", &[]).map(drop));
-}
-
-/// `MeridianActivity.dnsServers`: active link DNS servers for `_minecraft._tcp` SRV resolution.
-pub(crate) fn dns_servers() -> Vec<std::net::SocketAddr> {
-    with_activity(|env, activity| {
-        env.with_local_frame(32, |env| {
-            let array = env
-                .call_method(activity, "dnsServers", "()[Ljava/lang/String;", &[])?
-                .l()?;
-            if array.is_null() {
-                return Ok(Vec::new());
-            }
-            let array = jni::objects::JObjectArray::from(array);
-            let len = env.get_array_length(&array)?;
-            let mut out = Vec::with_capacity(len.max(0) as usize);
-            for idx in 0..len {
-                let item = env.get_object_array_element(&array, idx)?;
-                if item.is_null() {
-                    continue;
-                }
-                let text: String = env.get_string(&JString::from(item))?.into();
-                if let Some(addr) = horizon_protocol::parse_dns_host(&text) {
-                    out.push(addr);
-                }
-            }
-            Ok(out)
-        })
-    })
-    .unwrap_or_default()
-}
-
-/// `MeridianActivity.maxRefreshRate`: fastest display refresh rate (Hz) cached once per process.
-pub(crate) fn max_refresh_rate() -> f32 {
-    static RATE: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
-    *RATE.get_or_init(|| {
-        with_activity(|env, activity| env.call_method(activity, "maxRefreshRate", "()F", &[])?.f())
-            .filter(|&hz| hz.is_finite() && hz > 0.0)
-            .unwrap_or(60.0)
-    })
+    });
 }

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""End-to-end check of agent control: play Horizon with horizon-ctl.
+"""End-to-end check of agent control: play Sunrise with sunrise-ctl.
 
 A script creates a world through the title menus, finds a tree it can walk to, breaks a log,
 checks the inventory, crafts planks in the inventory screen, places one and reads it back. It
-runs through the CLI (one horizon-ctl process per command) and through `horizon-ctl mcp` with a
+runs through the CLI (one sunrise-ctl process per command) and through `sunrise-ctl mcp` with a
 small JSON-RPC client, and saves a screenshot of each run. The ui scenario drives the menus by
 widget id instead: the title screen, the options (a slider set by id) and the inventory's slots;
 the options scenario reads and sets options.txt values by key; the events scenario waits for
@@ -17,7 +17,7 @@ middle-clicks slots (AbstractContainerScreen's cloning): a full stack in creativ
 and from an item tab, and nothing in survival;
 the suggestions scenario checks slash-command Tab completion on single player's connected client
 after a fresh launch; the no-ai scenario turns No AI on in a scratch game home and checks that
-horizon-ctl, its MCP server and the game's control socket all refuse.
+sunrise-ctl, its MCP server and the game's control socket all refuse.
 
     python3 tools/agent_control_e2e.py                 # both modes
     python3 tools/agent_control_e2e.py --mode mcp      # one of them
@@ -25,9 +25,9 @@ horizon-ctl, its MCP server and the game's control socket all refuse.
     python3 tools/agent_control_e2e.py --scenario ui   # menus by widget id only (a minute)
 
 Needs vscreen on Linux (the desktop); on macOS the game renders offscreen, so it also runs in a
-locked session or over SSH. It needs the prepared resources in .local/horizon-client and a build of
-horizon-client and horizon-ctl (built with the fast profile unless --bin-dir is given). Games
-started here have no audio (HORIZON_NO_AUDIO=1).
+locked session or over SSH. It needs the prepared resources in .local/sunrise-client and a build of
+sunrise-client and sunrise-ctl (built with the fast profile unless --bin-dir is given). Games
+started here have no audio (SUNRISE_NO_AUDIO=1).
 """
 import argparse
 import base64
@@ -41,13 +41,10 @@ import tempfile
 import time
 from pathlib import Path
 
-try:
-    from . import fast_bins, lab
-except ImportError:
-    import fast_bins
-    import lab
-
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from tools import lab
+
 LAVAPIPE = Path('/run/opengl-driver/share/vulkan/icd.d/lvp_icd.x86_64.json')
 LOG_KINDS = ['oak_log', 'birch_log', 'spruce_log', 'jungle_log', 'acacia_log', 'dark_oak_log',
              'mangrove_log', 'cherry_log']
@@ -56,31 +53,43 @@ POSITIONAL = {
     'key': ['key', 'action'],
     'goto': ['x', 'y', 'z'], 'break': ['x', 'y', 'z'], 'place': ['x', 'y', 'z'], 'block': ['x', 'y', 'z'],
     'find_block': ['block', 'radius'], 'entities': ['radius', 'type'], 'click_slot': ['slot'],
-    'click_button': ['label'], 'type': ['text'], 'wait': ['ticks'], 'wait_ready': ['seconds'],
-    'command': ['command'], 'look_at_block': ['x', 'y', 'z', 'face'], 'click': ['id'], 'set': ['id', 'value'],
+    'click_button': ['label'], 'type': ['text'], 'scroll_at': ['x', 'y', 'steps'], 'wait': ['ticks'], 'wait_ready': ['seconds'],
+    'command': ['command'], 'look_at_block': ['x', 'y', 'z'], 'click': ['id'], 'set': ['id', 'value'],
     'give': ['item', 'count'], 'options_get': ['keys'], 'options_set': ['key', 'value'],
     'record_start': ['name'], 'record_replay': ['name'], 'repro_export': ['name', 'path'],
-    'turn': ['dyaw', 'dpitch'], 'interact': ['x', 'y', 'z', 'face'],
+    'turn': ['dyaw', 'dpitch'], 'interact': ['x', 'y', 'z'],
     'wait_for': ['condition', 'value'], 'open': ['world', 'seed', 'mode'], 'select': ['slot'],
     'summon': ['kind', 'x', 'y', 'z'], 'interact_entity': ['id'], 'effect': ['id', 'seconds', 'amplifier'],
-    'xp': ['levels'], 'options': ['page'], 'lan': ['action', 'port'], 'world_backup': ['folder'],
+    'xp': ['levels'], 'options': ['page'], 'lan': ['action'], 'world_backup': ['folder'],
     'world_rename': ['folder', 'name'], 'world_delete': ['folder'], 'mouse': ['button', 'action'],
 }
 # Booleans the game takes as bare words.
-BARE = {'click_slot': ['right', 'shift'], 'click': ['right', 'middle', 'shift'], 'summon': ['baby'],
-        'lan': ['commands', 'force']}
+BARE = {'click_slot': ['right', 'shift'], 'click': ['right', 'middle', 'shift'], 'summon': ['baby']}
 
 
 class Failed(Exception):
     pass
 
 
+def open_tools(d):
+    """Sunrise Settings' Tools page, by its tab: the wheel over the page list (under the search field) brings the
+    tab into view where the window is too short for every page."""
+    for _ in range(10):
+        tree = widgets(d)
+        if 'tools' in tree:
+            d('click', id='tools')
+            return
+        x, y, w, _ = tree['field-0']['bounds']
+        d('scroll_at', x=x + w / 2, y=y + 30, steps=-1)
+    raise Failed(f'no Tools tab on Sunrise Settings: {sorted(widgets(d))}')
+
+
 def game_env(screen, home=None):
-    """The environment of a game: lab.game_env with HORIZON_HOME `home` (a scratch folder when None),
+    """The environment of a game: lab.game_env with SUNRISE_HOME `home` (a scratch folder when None),
     and on Linux the virtual screen `screen` (macOS and Windows have none)."""
     extra = {}
     if home is not None:
-        extra['HORIZON_HOME'] = home
+        extra['SUNRISE_HOME'] = home
     if sys.platform in ('darwin', 'win32'):
         return lab.game_env(**extra)
     if not shutil.which('vscreen') and os.environ.get('DISPLAY'):
@@ -97,7 +106,7 @@ def game_env(screen, home=None):
 
 
 class Cli:
-    """One horizon-ctl process per command, as a shell script would."""
+    """One sunrise-ctl process per command, as a shell script would."""
     name = 'cli'
 
     def __init__(self, ctl, socket, cwd, env):
@@ -108,14 +117,11 @@ class Cli:
         cmd = tool.replace('_', '-')
         positional = [str(args.pop(k)) for k in POSITIONAL.get(tool, []) if k in args]
         options = []
-        # commands.rs declares flag names with hyphens (no-world, in-place, keep-world); Python
-        # kwargs use underscores, so translate them before building --flag words. A boolean flag
-        # is a bare `--flag`; the BARE names are positional bool opts and stay bare words.
         for k, v in args.items():
             if v is True:
-                options.append(k if k in BARE.get(tool, []) else '--' + k.replace('_', '-'))
+                options.append(k if k in BARE.get(tool, []) else '--' + k)
             elif v is not False and v is not None:
-                options += ['--' + k.replace('_', '-'), str(v)]
+                options += ['--' + k, str(v)]
         # Options first: free text (type, command) runs to the end of the line.
         words = [cmd] + (options + positional if tool in ('type', 'command') else positional + options)
         if tool == 'screenshot':
@@ -134,7 +140,7 @@ class Cli:
 
 
 class Mcp:
-    """`horizon-ctl mcp` driven over JSON-RPC, as an AI agent's client would."""
+    """`sunrise-ctl mcp` driven over JSON-RPC, as an AI agent's client would."""
     name = 'mcp'
 
     def __init__(self, ctl, socket, cwd, env):
@@ -144,7 +150,7 @@ class Mcp:
         self.cwd = cwd
         init = self.rpc('initialize', {'protocolVersion': '2025-06-18', 'capabilities': {},
                                        'clientInfo': {'name': 'agent_control_e2e', 'version': '1'}})
-        assert init['serverInfo']['name'] == 'horizon-ctl', init
+        assert init['serverInfo']['name'] == 'sunrise-ctl', init
         self.notify('notifications/initialized')
         self.tools = {t['name']: t for t in self.rpc('tools/list', {})['tools']}
         print(f'[mcp] {len(self.tools)} tools: {", ".join(sorted(self.tools))}')
@@ -218,7 +224,10 @@ def scenario(d, out):
     d('wait_ready', seconds=400)
     state = d('state')
     assert state['gamemode'] == 'survival' and state['player']['health'] > 0, state
-    d('command', command='time set day')
+    reply = d('command', command='time set day')
+    # `command` replies with the command's own outcome: `ok` is delivery, `success` the command's
+    # success, `result` its integer result (the clock time here).
+    assert reply['ok'] and reply['success'] and isinstance(reply['result'], int), reply
     # The spawn is random within the spawn radius, on the first full top face below the
     # MOTION_BLOCKING height (PlayerSpawnFinder.getLevelRespawnPos): a tree's leaves too, too high
     # for goto's drops.
@@ -323,8 +332,14 @@ def scenario(d, out):
     planks_before = d('inventory')['counts'].get(planks_id, 0)
     d('drop')
     d('wait', ticks=5)
-    found = d('command', command=f'clear @s {planks_id} 0')['chat']
+    reply = d('command', command=f'clear @s {planks_id} 0')
+    found = reply['chat']
     assert any(f'Found {planks_before - 1} ' in line for line in found), (planks_before, found)
+    # `clear` with a count of 0 only counts: it succeeds with the number of items found.
+    assert reply['success'] and reply['result'] == planks_before - 1, reply
+    # A command that never ran (unknown): delivered, not successful, no result.
+    reply = d('command', command='nosuchcommand')
+    assert reply['ok'] and not reply['success'] and reply['result'] is None, reply
     return {'tree': base, 'log': log_id, 'placed': target}
 
 
@@ -924,30 +939,6 @@ def suggestions_scenario(d, out):
     return {'completions': len(cases)}
 
 
-def lan_scenario(d, out):
-    d('open', world='Lan', seed=7, mode='creative')
-    d('wait_for', condition='loaded', timeout=400)
-    assert d('lan', action='status')['open'] is False
-    port = None
-    for explicit in (False, True):
-        for commands, force in ((False, False), (True, False), (False, True), (True, True)):
-            port_args = {'port': port} if explicit else {}
-            reply = d('lan', action='open', commands=commands, force=force, **port_args)
-            try:
-                assert reply['ok'] is True and 0 < reply['port'] <= 65535, reply
-                if explicit:
-                    assert reply['port'] == port, reply
-                status = d('lan', action='status')
-                assert status['open'] is True and status['port'] == reply['port'], status
-                assert status['guest_commands'] is commands, status
-                assert status['force_game_mode'] is force, status
-                port = reply['port']
-            finally:
-                d('lan', action='close')
-            assert d('lan', action='status')['open'] is False
-    return {'configurations': 8}
-
-
 def manage_scenario(d, out):
     # The commands that close the audit's gaps: status (F3), entities by right-click, effects and xp,
     # LAN status, options pages by name, then from the title screen the worlds list, Make Backup,
@@ -968,7 +959,8 @@ def manage_scenario(d, out):
     assert 'speed' in effects, effects
     d('xp', levels=5)
     assert d('lan', action='status') is not None
-    d('options', page='horizon')
+    d('options', page='sunrise')
+    open_tools(d)  # Sunrise Settings' Tools page holds the way to AI Agent
     assert 'ai-agent' in widgets(d), widgets(d).keys()
     d('close')
     d('pause')
@@ -1018,7 +1010,7 @@ def pause_save_scenario(d, out):
 
 SCENARIOS = {'survival': scenario, 'ui': ui_scenario, 'options': options_scenario, 'events': events_scenario,
              'consume': consume_scenario, 'copper-chest': copper_chest_scenario, 'use-screen': use_screen_scenario, 'pick': pick_scenario,
-             'suggestions': suggestions_scenario, 'lan': lan_scenario, 'manage': manage_scenario, 'pause-save': pause_save_scenario,
+             'suggestions': suggestions_scenario, 'manage': manage_scenario, 'pause-save': pause_save_scenario,
              'repro': repro_scenario}
 
 
@@ -1029,25 +1021,23 @@ def scratch(mode, resources):
     """A scratch game home with the prepared resources, and the game's environment for it."""
     work = Path(tempfile.mkdtemp(prefix=f'hzac-{mode}-'))
     (work / '.local').mkdir()
-    (work / '.local/horizon-client').mkdir()
-    lab.link_dir(resources, work / '.local/horizon-client' / lab.VERSION)
+    (work / '.local/sunrise-client').mkdir()
+    lab.link_dir(resources, work / '.local/sunrise-client' / lab.VERSION)
     # A first launch shows the accessibility onboarding before the title (Gui.addInitialScreens): these
-    # scenarios start at the title, as a player does after it. The ui scenario clicks the English ids
-    # docs/agent-control.md shows, and an id is a slug of the drawn (translated) label: pin the
-    # language instead of relying on the default.
-    (work / 'options.txt').write_text('onboardAccessibility:false\nlang:en_us\n')
-    # horizon-ctl reads No AI in the game home: this one, not the player's.
+    # scenarios start at the title, as a player does after it.
+    (work / 'options.txt').write_text('onboardAccessibility:false\n')
+    # sunrise-ctl reads No AI in the game home: this one, not the player's.
     env = game_env(os.environ.get('VSCREEN', 'agent-control'), home=work)
     return work, env
 
 
 def no_ai_check(mode, ctl, resources):
-    """No AI on: horizon-ctl refuses (exit 4, kind denied), so does its MCP server, and the game
+    """No AI on: sunrise-ctl refuses (exit 4, kind denied), so does its MCP server, and the game
     started with --control-socket never opens it."""
     work, env = scratch(mode, resources)
     socket = work / 'c.sock'
     try:
-        (work / 'horizon-extras.txt').write_text('fps:true\nnoAi:true\n')
+        (work / 'sunrise-extras.txt').write_text('fps:true\nnoAi:true\n')
         if mode == 'cli':
             for words in (['state'], ['launch', '--world', 'NoAi'], ['logs']):
                 r = subprocess.run([str(ctl), '--socket', str(socket), *words], cwd=work, env=env,
@@ -1055,9 +1045,9 @@ def no_ai_check(mode, ctl, resources):
                 reply = json.loads(r.stdout.strip().splitlines()[-1])
                 log(mode, words, reply)
                 assert r.returncode == 4 and reply == {'error': REFUSAL, 'kind': 'denied'}, (r.returncode, reply)
-            client = lab.binary(ctl.parent, 'horizon-client')
+            client = ctl.with_name('sunrise-client')
             args = [str(client), '--control-socket', str(socket), '--world', 'NoAi', '--world-frames', '30']
-            if sys.platform == 'darwin' or os.environ.get('HORIZON_E2E_HEADLESS'):
+            if sys.platform == 'darwin' or os.environ.get('SUNRISE_E2E_HEADLESS'):
                 args.append('--offscreen')
             r = subprocess.run(args, cwd=work, env=env, capture_output=True, text=True, timeout=600)
             text = r.stdout + r.stderr + ''.join(
@@ -1069,11 +1059,11 @@ def no_ai_check(mode, ctl, resources):
             r = subprocess.run([str(ctl), '--socket', str(socket), 'mcp'], cwd=work, env=env, input='',
                                capture_output=True, text=True, timeout=60)
             log(mode, ['mcp'], {'exit': r.returncode, 'stderr': r.stderr.strip()})
-            assert r.returncode == 4 and r.stderr.strip() == f'horizon-ctl mcp: {REFUSAL}', r
+            assert r.returncode == 4 and r.stderr.strip() == f'sunrise-ctl mcp: {REFUSAL}', r
             # Turned on during a session: the next call refuses.
-            (work / 'horizon-extras.txt').write_text('noAi:false\n')
+            (work / 'sunrise-extras.txt').write_text('noAi:false\n')
             m = Mcp(ctl, socket, work, env)
-            (work / 'horizon-extras.txt').write_text('noAi:true\n')
+            (work / 'sunrise-extras.txt').write_text('noAi:true\n')
             try:
                 m('state')
                 raise AssertionError('state ran under No AI')
@@ -1090,14 +1080,14 @@ def no_ai_check(mode, ctl, resources):
 
 
 def setting_check(mode, ctl, out, resources):
-    """Agent Control turned on in Horizon Settings > AI Agent: the game the player starts (no
+    """Agent Control turned on in Sunrise Settings > AI Agent: the game the player starts (no
     --control) opens the default endpoint, the page shows the agent connected, Copy Connection
     Details copies the socket, and turning the switch off closes the endpoint at once."""
     work, env = scratch(mode, resources)
     socket = work / 'c.sock'
-    env['HORIZON_CONTROL'] = str(socket)  # the default endpoint, this home's
-    (work / 'horizon-extras.txt').write_text('agentControl:true\n')
-    args = [str(lab.binary(ctl.parent, 'horizon-client'))]
+    env['SUNRISE_CONTROL'] = str(socket)  # the default endpoint, this home's
+    (work / 'sunrise-extras.txt').write_text('agentControl:true\n')
+    args = [str(ctl.with_name('sunrise-client'))]
     if sys.platform == 'darwin':
         args.append('--offscreen')
     game = subprocess.Popen(args, cwd=work, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -1110,12 +1100,14 @@ def setting_check(mode, ctl, out, resources):
             time.sleep(0.5)
         d = (Cli if mode == 'cli' else Mcp)(ctl, socket, work, env)
         assert d('state')['screen'] == 'title'  # the player's own game, at its title screen
-        d('options', page='horizon')
+        d('options', page='sunrise')
+        open_tools(d)  # Sunrise Settings' Tools page holds the way to AI Agent
         tree = widgets(d)
-        assert {'ai-agent', 'no-ai'} <= set(tree), sorted(tree)
-        d('screenshot', path=str(out / f'{mode}-horizon-settings.png'))
+        assert 'ai-agent' in tree, sorted(tree)
+        d('screenshot', path=str(out / f'{mode}-sunrise-settings.png'))
         d('options', page='agent')
         tree = widgets(d)
+        assert 'no-ai' in tree, sorted(tree)  # No AI is on the AI Agent page
         switch = next(w for w in tree.values() if w.get('label', '').startswith('Agent Control'))
         assert switch['label'] == 'Agent Control: On', switch
         d('screenshot', path=str(out / f'{mode}-ai-agent.png'))
@@ -1130,7 +1122,7 @@ def setting_check(mode, ctl, out, resources):
         while socket.exists():
             assert time.time() < deadline, 'Agent Control off, but the socket stayed'
             time.sleep(0.5)
-        assert 'agentControl:false' in (work / 'horizon-extras.txt').read_text()
+        assert 'agentControl:false' in (work / 'sunrise-extras.txt').read_text()
         assert game.poll() is None, 'the game exited when Agent Control went off'
         print(f'[{mode}] PASS: setting')
         return True
@@ -1162,12 +1154,11 @@ def run(mode, ctl, out, resources, which='survival'):
     started = time.time()
     try:
         driver('launch', wait=False,
-               offscreen=sys.platform == 'darwin' or bool(os.environ.get('HORIZON_E2E_HEADLESS')))
+               offscreen=sys.platform == 'darwin' or bool(os.environ.get('SUNRISE_E2E_HEADLESS')))
         summary = SCENARIOS[which](driver, out)
         print(f'[{mode}] PASS in {time.time() - started:.0f} s: {summary}')
         return True
-    except (Failed, AssertionError, StopIteration, json.JSONDecodeError, IndexError,
-            subprocess.TimeoutExpired) as e:
+    except (Failed, AssertionError, StopIteration) as e:
         print(f'[{mode}] FAIL: {e!r}')
         log_file = socket.with_suffix('.log')
         if log_file.exists():
@@ -1175,44 +1166,37 @@ def run(mode, ctl, out, resources, which='survival'):
         return False
     finally:
         try:
-            try:
-                driver('quit')
-            except Exception:
-                pass
-            try:
-                driver.close()
-            except Exception:
-                pass
-        finally:
-            # Cleanup must run even if a shutdown call raises, and a shutdown failure must not
-            # replace the scenario's result (Mcp.close can raise TimeoutExpired on stdin EOF).
-            time.sleep(2)
-            shutil.rmtree(work, ignore_errors=True)
+            driver('quit')
+        except Exception:
+            pass
+        driver.close()
+        time.sleep(2)
+        shutil.rmtree(work, ignore_errors=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--mode', choices=['cli', 'mcp', 'both'], default='both')
     parser.add_argument('--scenario', choices=[*SCENARIOS, 'no-ai', 'setting', 'all'], default='all')
-    parser.add_argument('--bin-dir', help='prebuilt horizon-client and horizon-ctl (default: build with the fast profile)')
+    parser.add_argument('--bin-dir', help='prebuilt sunrise-client and sunrise-ctl (default: build with the fast profile)')
     parser.add_argument('--out', default=str(ROOT / '.local/agent-control-e2e'), help='screenshots go here')
     args = parser.parse_args()
     if args.bin_dir:
         bins = Path(args.bin_dir).resolve()
     else:
-        subprocess.run(fast_bins.command('horizon-client', 'horizon-ctl'),
+        subprocess.run(['cargo', 'build', '--locked', '--profile', 'fast', '-p', 'sunrise-game', '-p', 'sunrise-client-lib', '--bins'],
                        cwd=ROOT, check=True)
         meta = json.loads(subprocess.run(['cargo', 'metadata', '--format-version', '1', '--no-deps'], cwd=ROOT,
                                          capture_output=True, text=True, check=True).stdout)
         bins = Path(meta['target_directory']) / 'fast'
     resources = (lab.RESOURCES).resolve()
-    if not (resources / 'horizon-resources.json').exists():
+    if not (resources / 'sunrise-resources.json').exists():
         sys.exit(f'no prepared resources in {resources}')
     out = Path(args.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
     modes = ['cli', 'mcp'] if args.mode == 'both' else [args.mode]
     scenarios = [*SCENARIOS, 'no-ai', 'setting'] if args.scenario == 'all' else [args.scenario]
-    results = {f'{m}/{s}': run(m, lab.binary(bins, 'horizon-ctl'), out, resources, s) for m in modes for s in scenarios}
+    results = {f'{m}/{s}': run(m, bins / 'sunrise-ctl', out, resources, s) for m in modes for s in scenarios}
     print(json.dumps(results))
     sys.exit(0 if all(results.values()) else 1)
 

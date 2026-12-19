@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A `pub use` under crates/horizon-mod-vocab/src/exports/ names at most 12 items in braces.
+"""A `pub use` under crates/sunrise-mod-vocab/src/exports/ names at most 12 items in braces.
 
 rustfmt re-wraps a brace list on every added name, so two PRs that each add a name to one long list always
 conflict (tools/hotspots/README.md). Export a module's items with a glob, or put the new names in a fragment of
@@ -19,7 +19,7 @@ import re
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
-EXPORTS = "crates/horizon-mod-vocab/src/exports"
+EXPORTS = "crates/sunrise-mod-vocab/src/exports"
 LIMIT = 12
 
 # file (under EXPORTS): (longest list allowed, or None while a planned PR removes the lists, why it stays).
@@ -31,10 +31,7 @@ LONG_LISTS = {
     # The Parts runtime and lookups of parts/shared.rs that the game reaches through `__private`.
     "parts_shared.rs": (15, "one parts file's game-side names"),
     "payload.rs": (17, "no planned PR removes it"),
-    "payload_codec.rs": (13, "no planned PR removes it"),
-    "phase.rs": (15, "no planned PR removes it"),
     "registry_keys.rs": (15, "rename list"),
-    "structure_type.rs": (14, "no planned PR removes it"),
 }
 
 # Files a switch removed (file under EXPORTS: where its content lives now). One at the old path fails.
@@ -47,28 +44,6 @@ USE = re.compile(r"\bpub(?:\s*\([^)]*\))?\s+use\s+([^;]*);")
 COMMENT = re.compile(r"//[^\n]*|/\*.*?\*/", re.S)
 
 
-def use_names(tree):
-    """Names in a `pub use` tree: braces and commas at angle depth 0 separate names.
-
-    A comma inside a generic argument list (`Foo<Bar, Baz>`) belongs to the single
-    name `Foo<Bar, Baz>`; splitting on every comma would count it twice. Path
-    prefixes such as `a::` or `x::` are not names and are left out.
-    """
-    parts = []
-    start = 0
-    depth = 0
-    for index, char in enumerate(tree):
-        if char == "<":
-            depth += 1
-        elif char == ">":
-            depth = max(0, depth - 1)
-        elif depth == 0 and char in "{},":
-            parts.append(tree[start:index])
-            start = index + 1
-    parts.append(tree[start:])
-    return [part for part in parts if part.strip() and not part.strip().endswith("::")]
-
-
 def longest_list(source):
     """Names in the longest braced `pub use` of a Rust source (0 when none has braces)."""
     best = 0
@@ -76,7 +51,8 @@ def longest_list(source):
         tree = m.group(1)
         if "{" not in tree:
             continue
-        best = max(best, len(use_names(tree)))
+        names = [x for x in re.split(r"[{},]", tree) if x.strip() and not x.strip().endswith("::")]
+        best = max(best, len(names))
     return best
 
 

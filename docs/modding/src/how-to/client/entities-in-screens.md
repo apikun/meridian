@@ -3,7 +3,9 @@
 A screen can show a living entity standing in a box, turned toward the cursor or by a turn of its own: a mob
 page in a recipe viewer, an entity icon, the mob of a data model. This is vanilla's
 `InventoryScreen.renderEntityInInventoryFollowsMouse` and `renderEntityInInventory`. Draw it with
-`DrawContext::entity` from a drawing hook (`screen_draw`, `gui_render_post`). Native and wasm mods draw the same way.
+`DrawContext::entity` from a menu screen's `with_draw(|host, frame, draw| ...)` callback,
+`render_gui_post`, or `screen_render_post`. For a menu screen, use `frame.origin` and the current pointer
+(`frame.pointer.map(|axis| axis as f32)`) rather than capturing a fixed frame at open.
 
 ```rust,ignore
 use mod_api::*;
@@ -43,8 +45,8 @@ have grown, except one copy of an existing entity a frame (vanilla's `createRend
 - **Drawn as in the world.** A mod's renderer for the type ([entity renderers](entity-renderers.md)) draws in place of
   the model, else the type's model; then, either way, the layers mods added ([entity layers](entity-layers.md)). Custom entity
   model animations see `is_in_gui`.
-- **Lit as vanilla's.** Full bright, shaded by `Lighting.ENTITY_IN_UI`'s two lights, back faces culled only where the
-  model's render type culls them in the world, with a depth of its own.
+- **Lit as vanilla's.** Full bright, shaded by `Lighting.ENTITY_IN_UI`'s two lights, back faces culled, with a
+  depth of its own.
 
 ## Refusals
 

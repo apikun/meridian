@@ -1,16 +1,20 @@
-import contextlib
-import io
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
+from unittest import mock
 
+from tests.os_support import needs_symlinks
 from tools.ci.source_mtimes import restore_and_snapshot
-from tests.test_ci_concurrency import ROOT, yaml
+from tests.test_ci_concurrency import ROOT
 import re
+from tools.ci import vendored_yaml
+
+yaml = vendored_yaml.load()
 
 
 class SourceMtimesTests(unittest.TestCase):
@@ -67,7 +71,52 @@ class SourceMtimesTests(unittest.TestCase):
         restore_and_snapshot(self.root, self.snapshot)
         self.assertGreater(source.parent.stat().st_mtime_ns, before)
 
-    @unittest.skipIf(os.name == "nt", "creating a symlink needs a privilege on Windows")
+    def test_missing_or_malformed_snapshot_refreshes_source_and_directory_mtimes(self):
+        restore_and_snapshot(self.root, self.snapshot)
+        records = json.loads(self.snapshot.read_text(encoding="utf-8"))
+        stale = 1_000_000_000
+        for record in records.values():
+            record[1] = stale
+        records["src/value.txt"][1] = "not a timestamp"
+        invalid_record = json.dumps(records).encode("utf-8")
+        records["src/value.txt"][1] = 10**100
+        for label, data in (("missing", None), ("truncated", b'{"src": ['),
+                            ("invalid UTF-8", b"\xff"), ("invalid root", b"[]"),
+                            ("invalid record", invalid_record),
+                            ("out-of-range timestamp", json.dumps(records).encode("utf-8"))):
+            with self.subTest(label=label):
+                if data is None:
+                    self.snapshot.unlink()
+                else:
+                    self.snapshot.write_bytes(data)
+                for name in records:
+                    os.utime(self.root / name, ns=(stale, stale))
+                restore_and_snapshot(self.root, self.snapshot)
+                updated = json.loads(self.snapshot.read_text(encoding="utf-8"))
+                for name in records:
+                    mtime = (self.root / name).stat().st_mtime_ns
+                    self.assertGreater(mtime, stale)
+                    self.assertEqual(updated[name][1], mtime)
+
+    def test_snapshot_read_errors_other_than_missing_or_malformed_propagate(self):
+        restore_and_snapshot(self.root, self.snapshot)
+        with mock.patch.object(Path, "read_text", side_effect=PermissionError("snapshot unreadable")):
+            with self.assertRaisesRegex(PermissionError, "snapshot unreadable"):
+                restore_and_snapshot(self.root, self.snapshot)
+
+    def test_failed_snapshot_publication_preserves_the_previous_snapshot(self):
+        restore_and_snapshot(self.root, self.snapshot)
+        previous = self.snapshot.read_bytes()
+        (self.root / "src/value.txt").write_text("changed\n")
+        self.commit()
+        with mock.patch.object(Path, "replace", side_effect=PermissionError("publication failed")):
+            with self.assertRaisesRegex(PermissionError, "publication failed"):
+                restore_and_snapshot(self.root, self.snapshot)
+        self.assertEqual(self.snapshot.read_bytes(), previous)
+        restore_and_snapshot(self.root, self.snapshot)
+        self.assertNotEqual(self.snapshot.read_bytes(), previous)
+
+    @needs_symlinks
     def test_modified_checkout_is_refused_and_symlinks_are_not_followed(self):
         external = self.root / "untracked.txt"
         external.write_text("not a source\n")
@@ -80,21 +129,6 @@ class SourceMtimesTests(unittest.TestCase):
         (self.root / "src/value.txt").write_text("uncommitted\n")
         with self.assertRaises(subprocess.CalledProcessError):
             restore_and_snapshot(self.root, self.snapshot)
-
-    def test_a_damaged_snapshot_is_ignored_with_a_warning(self):
-        # A cache entry cut short: nothing is restored, every input dated now, and the job goes on.
-        restore_and_snapshot(self.root, self.snapshot)
-        whole = self.snapshot.read_text()
-        for damaged in (whole[: len(whole) // 2], "[]", '{"src": "x"}'):
-            with self.subTest(damaged=damaged[:20]):
-                self.snapshot.write_text(damaged)
-                os.utime(self.root / "src/value.txt", ns=(1, 1))
-                output = io.StringIO()
-                with contextlib.redirect_stdout(output):
-                    restore_and_snapshot(self.root, self.snapshot)
-                self.assertIn("::warning::ci-source-mtimes.json is damaged", output.getvalue())
-                self.assertGreater((self.root / "src/value.txt").stat().st_mtime_ns, 1)
-                self.assertIn("src/value.txt", json.loads(self.snapshot.read_text()))
 
     def test_clippy_reuses_both_feature_graphs_and_rechecks_changed_source(self):
         # verify runs Python tests before installing its Rust components. The
@@ -149,38 +183,58 @@ class SourceMtimesTests(unittest.TestCase):
 
 
 # Steps that compile into the job's Cargo target: Cargo itself and the tools that run it.
-BUILDS = re.compile(r"\bcargo (\+\S+ )?(build|test|check|clippy|rustc|run|doc)\b|vanilla-data\.sh|prebuilt_game\.py|"
+BUILDS = re.compile(r"\bcargo (build|test|check|clippy|rustc|run|doc)\b|vanilla-data\.sh|prebuilt_game\.py|"
                     r"ignored_tests\.py|run_test_binaries\.py")
 
 
-class BlacksmithBuildFolderTests(unittest.TestCase):
-    def test_every_verify_build_on_blacksmith_restores_its_own_disk_first(self):
-        # A build before the restore would compare against checkout dates and trust another tree's artifacts' dates;
-        # two jobs on one disk would each replace the other's build.
-        jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
-        keys, commits = [], []
-        for name, job in jobs.items():
-            steps = job.get("steps", [])
-            builds = [i for i, step in enumerate(steps) if BUILDS.search(step.get("run", ""))]
-            if not builds or "blacksmith-" not in str(job.get("runs-on")):
-                continue
-            with self.subTest(job=name):
-                mount = next(i for i, step in enumerate(steps)
-                             if step.get("uses", "").startswith("useblacksmith/stickydisk@"))
-                restore = next(i for i, step in enumerate(steps) if "tools/ci/build_folder.sh" in step.get("run", ""))
-                self.assertLess(mount, restore)
-                self.assertLess(restore, builds[0])
-                self.assertEqual(steps[restore]["run"], f"tools/ci/build_folder.sh {steps[mount]['with']['path']}")
-                self.assertEqual(steps[mount]["if"], steps[restore]["if"])
-                keys.append(steps[mount]["with"]["key"])
-                commits.append(steps[mount]["with"].get("commit"))
-        self.assertGreaterEqual(len(keys), 4)
-        self.assertEqual(len(set(keys)), len(keys))
-        for key in keys:
-            # Forks' pull requests mount main's disks too: a disk of their own was never saved (pull_request jobs
-            # cannot), so they built from scratch.
-            self.assertTrue(key.endswith("-own"), key)
-        self.assertEqual(commits, ["${{ env.SAVE_BUILD_DISK }}"] * len(keys))
+class PersistentTargetTests(unittest.TestCase):
+    def test_every_dyna_job_that_builds_snapshots_its_sources_first(self):
+        # A Dyna runner keeps its target between jobs of any branch. A job that builds there
+        # without refreshing the snapshot leaves artifacts of its tree that the next snapshotting
+        # job, restoring old timestamps, judges fresh. A job building in its own scratch target is exempt.
+        for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
+            for name, job in (yaml.safe_load(path.read_text()).get("jobs") or {}).items():
+                if "dyna" not in str(job.get("runs-on", "")):
+                    continue
+                runs = [step.get("run") or "" for step in job.get("steps", [])]
+                if any('echo "CARGO_TARGET_DIR=' in run and "mktemp -d" in run for run in runs):
+                    continue
+                builds = [i for i, run in enumerate(runs) if BUILDS.search(run)]
+                if not builds:
+                    continue
+                with self.subTest(workflow=path.name, job=name):
+                    snapshot = [i for i, run in enumerate(runs) if "tools/ci/source_mtimes.py" in run]
+                    self.assertTrue(snapshot and snapshot[0] < builds[0],
+                                    "restore the source snapshot before the first build step")
+
+
+@unittest.skipUnless(sys.platform == "linux" and shutil.which("bash"), "pack bench runs on Linux bash")
+class PackBenchTargetsTests(unittest.TestCase):
+    def test_the_dirty_base_bench_builds_in_its_own_target(self):
+        workflow = yaml.safe_load((ROOT / ".github/workflows/pack-bench.yml").read_text())
+        steps = {step.get("name"): step for step in workflow["jobs"]["bench"]["steps"]}
+        # Stub the tools, but run the actual step scripts, including cd, cp and the output redirections.
+        stub = r'''
+git() { :; }
+cargo() { printf '%s\n' "$PWD" "$CARGO_TARGET_DIR" "$CARGO_BUILD_BUILD_DIR" "$CARGO_HOME"; }
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory).resolve()
+            head, base = folder / "head", folder / "base"
+            bench = Path("crates/sunrise-client-render/examples/pack_load_bench.rs")
+            for tree, contents in ((head, "head bench"), (base, "base bench")):
+                (tree / bench).parent.mkdir(parents=True)
+                (tree / bench).write_text(contents)
+            downloads = str(folder / "cargo-home")
+            env = {**os.environ, "GITHUB_WORKSPACE": str(head), "CARGO_HOME": downloads,
+                   "CARGO_TARGET_DIR": str(head / "target"), "CARGO_BUILD_BUILD_DIR": str(folder / "old-build"),
+                   "BASE": "main", "SCALE": "1"}
+            for name in ("Bench the branch", "Bench the base, with the branch's bench"):
+                subprocess.run(["bash", "-e", "-c", stub + steps[name]["run"]], cwd=head, env=env, check=True)
+            self.assertEqual((base / bench).read_text(), "head bench")
+            for tree in (head, base):
+                output = (head / f"{tree.name}.md").read_text().splitlines()
+                self.assertEqual(output, [str(tree), str(tree / "target"), str(tree / "target"), downloads])
 
 
 if __name__ == "__main__":

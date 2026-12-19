@@ -3,7 +3,7 @@
 
 Starts vanilla's dedicated server of each version in a new folder, with the
 pack in its world's `datapacks/` (26.2 gets `--old-pack`, 26.3 gets
-`--new-pack`, the output of `horizon-port-pack upgrade-datapack`; without
+`--new-pack`, the output of `sunrise-port-pack upgrade-datapack`; without
 packs both run vanilla, which calibrates what 26.3 itself changed), force
 loads the same chunks, saves, and compares the saved chunks block by block.
 Prints how many blocks differ, the most common (26.2 -> 26.3) pairs and
@@ -27,22 +27,13 @@ import tempfile
 import time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-try:
-    from . import anvil_dump
-    from .test_dedicated_server_parity import Server, free_port
-except ImportError:  # running as a script
-    import anvil_dump
-    from test_dedicated_server_parity import Server, free_port
+sys.path.insert(0, str(ROOT))
+from tools import anvil_dump
+from tools.test_dedicated_server_parity import Server, free_port  # noqa: E402
 
 JARS = {"26.2": ROOT / ".local/vanilla-26.2/server.jar", "26.3": ROOT / ".local/minecraft/26.3/jars/server.jar"}
-# A pack/registry failure is logged as a diagnostic message, either at the start of the line or
-# behind a bracketed log prefix ([Server/ERROR]:, [DataFixerUpper/WARN]:, a timestamp, ...).
-# Anchoring the two looser phrases that way keeps ordinary console chat such as
-# "<Steve> Missing key" from being counted as a fatal pack error, while the specific
-# "Failed to ..." / "Unknown ..." diagnostics stay unanchored so they match wherever they appear.
-ERRORS = re.compile(r"Failed to (?:load|parse|get element)|Errors in registry|Unknown registry key|"
-                    r"Couldn't load|Failed to load datapacks|Exception|"
-                    r"(?:^|\[[^\]]*\][:\s]*)(?:Missing|No key)\b", re.I)
+ERRORS = re.compile(r"Failed to (load|parse|get element)|Errors in registry|Unknown registry key|"
+                    r"No key|Missing|Couldn't load|Failed to load datapacks|Exception", re.I)
 
 
 def java():

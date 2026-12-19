@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Checks `horizon-port-pack upgrade-datapack` on vanilla's own world generation.
+"""Checks `sunrise-port-pack upgrade-datapack` on vanilla's own world generation.
 
 Vanilla 26.2's worldgen (from the 26.2 server jar the player downloaded
 themselves, `--jar-26-2`, default `.local/vanilla-26.2/server-game.jar`) is
@@ -23,45 +23,20 @@ import tempfile
 import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "tools"))
-import lab  # noqa: E402
+sys.path.insert(0, str(ROOT))
+from tools import lab  # noqa: E402
 
 PREFIXES = ("data/minecraft/worldgen/", "data/minecraft/dimension_type/")
 RENAMES = {"configured_carver": "carver", "configured_feature": "feature"}
 
 
-def _safe_target(out, name):
-    """Resolve archive member `name` under `out`, or return None if it escapes.
-
-    Zip members normally use forward slashes, but a crafted or corrupted jar
-    can carry absolute paths, ``..`` components or Windows-style backslashes.
-    Normalise the separators and resolve the whole path (following any
-    symlinked parents) before requiring the result to stay under `out`.
-    """
-    name = name.replace("\\", "/")
-    if (not name or name.startswith("/")
-            or (len(name) >= 2 and name[0].isalpha() and name[1] == ":")):
-        return None
-    root = out.resolve()
-    target = (out / name).resolve()
-    if not target.is_relative_to(root):
-        return None
-    return target
-
-
 def extract(jar, out):
     with zipfile.ZipFile(jar) as z:
         for name in z.namelist():
-            if not (name.startswith(PREFIXES) and name.endswith(".json")):
-                continue
-            target = _safe_target(out, name)
-            if target is None:
-                # The module promises that nothing is written outside the
-                # scratch folder, so reject members that would escape it.
-                print(f"ignoring unsafe jar member {name!r}", file=sys.stderr)
-                continue
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(z.read(name))
+            if name.startswith(PREFIXES) and name.endswith(".json"):
+                target = out / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(z.read(name))
 
 
 def files(root):
@@ -119,9 +94,9 @@ def main():
         if not jar.exists():
             sys.exit(f"missing {jar}")
     target = lab.cargo_target()
-    subprocess.run(["cargo", "build", "-q", "-p", "horizon-port-pack-cli", "--target-dir", str(target)],
+    subprocess.run(["cargo", "build", "-q", "-p", "sunrise-port-pack", "--target-dir", str(target)],
                    cwd=ROOT, check=True)
-    exe = target / "debug" / "horizon-port-pack"
+    exe = target / "debug" / "sunrise-port-pack"
     with tempfile.TemporaryDirectory(prefix="upgrade-rosetta-") as tmp:
         tmp = pathlib.Path(tmp)
         old, new, out = tmp / "26.2", tmp / "26.3", tmp / "upgraded"

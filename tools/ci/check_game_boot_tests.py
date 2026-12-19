@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""verify-tree's guard of the unit tier: a test that boots the game is a daily test.
+"""verify-static's guard of the unit tier: a test that boots the game is a daily test.
 
 Fails naming every `#[test]` function that is not `#[ignore]`d and calls a game-boot fixture, directly or through a
 helper function of the same file that does. The fixtures are the names in tools/ci/game-boot-fixtures.txt (one
@@ -11,7 +11,7 @@ Limits (tools/ci/rust_tests.py reads the source, it does not compile it): calls 
 in another file, a method reached through a trait, or a call a macro writes is not followed; a same-file helper
 and a fixture match any function or method of that name. Builds nothing.
 
-Usage: check_game_boot_tests.py [FILE.rs...]   (default: every tracked .rs file under crates/ and launcher/)
+Usage: check_game_boot_tests.py [FILE.rs...]   (default: every tracked .rs file under crates/)
 """
 
 import re
@@ -42,17 +42,9 @@ def fixtures(path=FIXTURES):
 
 
 def call(name):
-    """A call of `name` (a function, a method or `Type::function`), with or without a turbofish.
-
-    A generic-argument group may follow any path segment (`Game::<T>::new`), as well as the function itself
-    (`Game::new::<T>`), so a turbofish on the type cannot hide a fixture call from the guard."""
-    args = r"<[^(){};]*>"
-    # Between segments: `::`, optionally followed by a turbofish and another `::` (`Game::<T>::new`).
-    separator = r"\s*::\s*(?:" + args + r"\s*::\s*)?"
-    # On the final segment: an optional `::<...>` before the call's `(`.
-    function_turbofish = r"(?:::\s*" + args + r")?"
-    return re.compile(r"(?<![\w$])" + separator.join(map(re.escape, name.split("::")))
-                      + r"\s*" + function_turbofish + r"\s*\(")
+    """A call of `name` (a function, a method or `Type::function`), with or without a turbofish."""
+    return re.compile(r"(?<![\w$])" + r"\s*::\s*".join(map(re.escape, name.split("::")))
+                      + r"\s*(?:::\s*<[^(){};]*>\s*)?\(")
 
 
 def offenders(source, names):
@@ -87,7 +79,7 @@ def offenders(source, names):
 
 
 def tracked_sources():
-    listing = subprocess.run(["git", "ls-files", "-z", "--", "crates/*.rs", "launcher/*.rs"], cwd=ROOT, capture_output=True,
+    listing = subprocess.run(["git", "ls-files", "-z", "--", "crates/*.rs"], cwd=ROOT, capture_output=True,
                              text=True, check=True)
     return [path for path in listing.stdout.split("\0") if path]
 

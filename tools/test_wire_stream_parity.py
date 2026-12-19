@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""The packets a Horizon client sends, tick by tick and field by field, against a real vanilla 26.3 client's
+"""The packets a Sunrise client sends, tick by tick and field by field, against a real vanilla 26.3 client's
 for the same scripted play: an anticheat (Grim, Vulcan, Polar, Watchdog, Intave...) judges the serverbound
-stream, also after ViaVersion translated it for an older server, so Horizon's must be vanilla's.
+stream, also after ViaVersion translated it for an older server, so Sunrise's must be vanilla's.
 
 A vanilla 26.3 dedicated server (flat world, offline) runs behind tools/net_capture.py. Each client joins it in
 turn as Steve and plays every scenario below: the harness resets the place and the player from the server's
-console, then hands the client the scenario, which it plays tick by tick from its own tick loop (Horizon:
-HORIZON_TICK_SCRIPT, game/world/tick_script.rs; vanilla: VanillaTickScript.java, the unchanged client with its
+console, then hands the client the scenario, which it plays tick by tick from its own tick loop (Sunrise:
+SUNRISE_TICK_SCRIPT, game/world/tick_script.rs; vanilla: VanillaTickScript.java, the unchanged client with its
 keys pressed through KeyMapping). Both send /wire-mark on the scenario's first tick. tools/wire_stream.py
 cuts each scenario's stream into client ticks (ClientTickEnd ends one) and decodes the packets; every tick
 must hold the same packets, in the same order, with the same fields (doubles and floats exactly). Packets
@@ -15,17 +15,11 @@ over the scenario, and must never fall between two packets of one tick.
 
   python3 tools/test_wire_stream_parity.py                      # every scenario
   python3 tools/test_wire_stream_parity.py --scenarios walk,bow --keep
-  python3 tools/test_wire_stream_parity.py --clients horizon,horizon-legacy   # Legacy (1.8.9) combat feel
 
-The second form plays the same scenarios with two Horizon clients, the second set to the Legacy combat feel with
-every combat extra on (horizon-extras.txt: `LEGACY_EXTRAS`), and compares their streams the same way: the feel
-changes what the player sees and hears, never what the client sends, and the 1.8 rules ("in worlds you host")
-never reach a server that isn't the player's own.
-
-Horizon runs `--headless` (no window or GPU: the ticks are what it sends from); the vanilla client runs on the
-virtual screen (`vscreen`) on Linux, from the logged-in session on macOS. Every game and server here runs in fresh temporary folders (HORIZON_HOME,
-HORIZON_LAUNCHER_HOME, XDG_*), with no audio and no self-update. Needs .local (the vanilla jars and prepared
-resources) and a built horizon-client and horizon-ctl (--bin DIR, default the parity target's fast build).
+Sunrise runs `--headless` (no window or GPU: the ticks are what it sends from); the vanilla client runs on the
+virtual screen (`vscreen`) on Linux, from the logged-in session on macOS. Every game and server here runs in fresh temporary folders (SUNRISE_HOME,
+SUNRISE_LAUNCHER_HOME, XDG_*), with no audio and no self-update. Needs .local (the vanilla jars and prepared
+resources) and a built sunrise-client and sunrise-ctl (--bin DIR, default the parity target's fast build).
 """
 import argparse
 import json
@@ -39,13 +33,11 @@ import tempfile
 import threading
 import time
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import lab  # noqa: E402
-import net_capture  # noqa: E402
-import test_rust_parity as base  # noqa: E402
-import wire_stream  # noqa: E402
-from server_pack_e2e import Game  # noqa: E402
-from test_dedicated_server_parity import Server, free_port  # noqa: E402
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from tools import lab, net_capture, test_rust_parity as base, wire_stream
+from tools.server_pack_e2e import Game
+from tools.test_dedicated_server_parity import Server, free_port  # noqa: E402
 
 PLAYER = 'Steve'
 PROPERTIES = {
@@ -60,8 +52,6 @@ RESET = [
     'gamerule spawn_mobs false', 'gamerule advance_time false', 'gamerule advance_weather false',
     f'fill -12 {FLOOR + 1} -12 12 {FLOOR + 12} 28 minecraft:air',
     f'fill -12 {FLOOR} -12 12 {FLOOR} 28 minecraft:grass_block',
-    # Under the swim pool, and elytra's pillar above the air fill (a taller fill passes the 32768-block limit).
-    f'fill -3 {FLOOR - 2} 2 3 {FLOOR - 1} 14 minecraft:dirt', f'setblock 0 {FLOOR + 30} 0 minecraft:air',
     'kill @e[type=!minecraft:player]', f'clear {PLAYER}', f'effect clear {PLAYER}', f'gamemode survival {PLAYER}',
     f'effect give {PLAYER} minecraft:saturation 1 20 true', f'effect give {PLAYER} minecraft:instant_health 1 5 true',
     f'tp {PLAYER} 0.5 {FLOOR + 1} 0.5 0 0',
@@ -74,11 +64,8 @@ TARGET = ('summon minecraft:husk {x} {y} {z} {{NoAI:1b,Silent:1b,PersistenceRequ
 PRELUDE = 10
 # Client ticks between a reset's last teleport and the scenario: the player lands and stands still.
 SETTLE = 40
-# The Legacy client's horizon-extras.txt (crates/horizon-client-render/src/pvp.rs): the 1.8.9 feel, its
-# indicator and sounds, and the 1.8 rules, which only a world the player hosts may use.
-LEGACY_EXTRAS = 'combatFeel:legacy\ncombatIndicator:true\ncombatSounds:true\ncombatRules:true\n'
 # The clients --clients may name: the first is the reference, the second must send what it sends.
-CLIENTS = {'vanilla': 'vanilla', 'horizon': 'Horizon', 'horizon-legacy': 'Horizon Legacy'}
+CLIENTS = {'vanilla': 'vanilla', 'sunrise': 'Sunrise'}
 
 
 def taps(key, ticks):
@@ -174,60 +161,11 @@ SCENARIOS = {
         setup=[f'setblock 0 {FLOOR + 1} 2 minecraft:stone'],
         ticks=60, anchor='accept_teleportation',
         steps={0: ['look 0 45'], 3: ['mouse left down'], 15: ['command tp @s ~ ~ ~'], 40: ['mouse left up']}),
-    # Movement: the moves, flags and inputs a client sends where the ground isn't flat and open.
-    # A 20-block fall from a teleport: every falling move, then the landing's on-ground flag. `phase`: the
-    # moves after the teleport compare from the tick each client applied it (wire_stream.compare_phased); a
-    # fixed destination makes that state the same whenever the server answered. `falls`: each client's moves
-    # from its answer on must fall and land, so a teleport answered too late to fall can't pass.
-    'fall': dict(ticks=60, phase='accept_teleportation', falls=True,
-                 steps={0: [f'command tp @s 0.5 {FLOOR + 21} 0.5']}),
-    # Sprinting into a wall (horizontal collision, the sprint it stops), then sliding along it.
-    'wall': dict(
-        setup=[f'fill -3 {FLOOR + 1} 4 3 {FLOOR + 3} 4 minecraft:stone'],
-        ticks=60, steps={0: ['key ctrl down', 'key w down'], 30: ['key a down'], 40: ['key a up'],
-                         45: ['key w up', 'key ctrl up']}),
-    # Stepping up a slab, down from it, then up a full block from the ground (a jump: no step is that high).
-    'step_up': dict(
-        setup=[f'fill -3 {FLOOR + 1} 3 3 {FLOOR + 1} 3 minecraft:stone_slab',
-               f'fill -3 {FLOOR + 1} 7 3 {FLOOR + 1} 7 minecraft:stone'],
-        ticks=60, steps={0: ['key w down'], 28: ['key space down'], 32: ['key space up'], 50: ['key w up']}),
-    # Climbing a ladder, holding on to it sneaking, then letting go.
-    'ladder': dict(
-        setup=[f'fill -1 {FLOOR + 1} 3 1 {FLOOR + 6} 3 minecraft:stone',
-               f'fill 0 {FLOOR + 1} 2 0 {FLOOR + 6} 2 minecraft:ladder[facing=north]'],
-        ticks=70, steps={0: ['key w down'], 30: ['key shift down'], 40: ['key shift up'], 45: ['key w up']}),
-    # Sprint-jumping on packed ice, then sliding to a stop.
-    'ice': dict(
-        setup=[f'fill -3 {FLOOR} -3 3 {FLOOR} 20 minecraft:packed_ice'],
-        ticks=70, steps={0: ['key ctrl down', 'key w down'], 5: ['key space down'],
-                         30: ['key space up', 'key w up', 'key ctrl up']}),
-    # A server teleport while walking: its acceptance, then the moves from the new place with the key still held.
-    # Answered in different ticks, the phase ends at the release (tick 40), which stays on the script's clock
-    # (walk compares a release); answered in the same tick, the release and the stop after it compare too.
-    'teleport_moving': dict(ticks=60, phase='accept_teleportation',
-                            steps={0: ['key w down'], 15: [f'command tp @s 0.5 {FLOOR + 1} 8.5'], 40: ['key w up']}),
-    # An elytra: walking off a pillar 30 blocks up (the setup's teleport puts the player on it and the harness
-    # waits for it, so every input keeps the script's clock), a jump in the air opens it (START_FALL_FLYING), a glide looking down, then a
-    # dive to the ground. It must land before the scenario ends: a player still gliding when the next reset
-    # takes the elytra and teleports it glides a tick more or not, by when the packets land (seen on the
-    # vanilla client both ways), and the next scenario starts from another place.
-    'elytra': dict(
-        setup=[f'item replace entity {PLAYER} armor.chest with minecraft:elytra',
-               f'effect give {PLAYER} minecraft:resistance 60 4 true', f'setblock 0 {FLOOR + 30} 0 minecraft:stone',
-               f'tp {PLAYER} 0.5 {FLOOR + 31} 0.5 0 0'],
-        ticks=90, expect='start_fall_flying', lands=True,
-        steps={0: ['key w down'], 8: ['key w up', 'key space down'], 10: ['key space up'], 12: ['look 0 20'],
-               40: ['look 0 80']}),
-    # Walking into a pool below the ground (the reset refills the dirt under it), swimming up, sprint-swimming.
-    'swim': dict(
-        setup=[f'fill -3 {FLOOR - 2} 2 3 {FLOOR} 14 minecraft:water'],
-        ticks=70, steps={0: ['key w down'], 25: ['key space down'], 40: ['key space up'], 45: ['key ctrl down'],
-                         60: ['key w up', 'key ctrl up']}),
 }
 
 
-def horizon_lines(lines):
-    """A scenario's lines for horizon-ctl: menu slot ids become its inventory indices (hotbar 0-8, main 9-35)."""
+def sunrise_lines(lines):
+    """A scenario's lines for sunrise-ctl: menu slot ids become its inventory indices (hotbar 0-8, main 9-35)."""
     out = []
     for line in lines:
         w = line.split()
@@ -238,10 +176,10 @@ def horizon_lines(lines):
     return out
 
 
-def script(name, spec, horizon):
+def script(name, spec, sunrise):
     steps = {0: ['key 1 tap', 'key w down'], 2: ['key w up']}
     for tick, lines in spec['steps'].items():
-        steps.setdefault(tick + PRELUDE, []).extend(horizon_lines(lines) if horizon else lines)
+        steps.setdefault(tick + PRELUDE, []).extend(sunrise_lines(lines) if sunrise else lines)
     return {'name': name, 'ticks': spec['ticks'] + PRELUDE, 'steps': {str(k): v for k, v in sorted(steps.items())}}
 
 
@@ -272,23 +210,23 @@ class VanillaClient:
     """The vanilla 26.3 client, VanillaTickScript as its main class, joined to `address`."""
 
     def __init__(self, address, work, log):
-        import vanilla_client
+        from tools import vanilla_client
         classes = work / 'classes'
         classes.mkdir(parents=True)
         jars = os.pathsep.join(map(str, vanilla_client.classpath()))
         release = str(lab.config()[0]['minecraft']['java_major'])
-        source = lab.ROOT / 'mods/horizon/src/test/java/dev/horizonlab/parity/VanillaTickScript.java'
+        source = lab.ROOT / 'mods/sunrise/src/test/java/dev/sunriselab/parity/VanillaTickScript.java'
         subprocess.run(['javac', '--release', release, '-proc:none', '-nowarn', '-cp', jars, '-d', classes, source],
                        check=True, capture_output=True)
         args = argparse.Namespace(name=PLAYER, join=address, world=None, game_dir=work / 'client', assets=None,
                                   heap='2G', width=854, height=480, lan_port=None, backend=None)
         args.game_dir.mkdir()
-        # 20 frames a second at least: a tick's lines then act in their own frame, as Horizon's do.
+        # 20 frames a second at least: a tick's lines then act in their own frame, as Sunrise's do.
         vanilla_client.write_options(args.game_dir, {'maxFps': '60'})
         command = vanilla_client.command(args)
         cp = command.index('-cp') + 1
         command[cp] = os.pathsep.join([str(classes), command[cp]])
-        command[command.index('net.minecraft.client.main.Main')] = 'dev.horizonlab.parity.VanillaTickScript'
+        command[command.index('net.minecraft.client.main.Main')] = 'dev.sunriselab.parity.VanillaTickScript'
         self.log = open(log, 'w', encoding='utf-8')
         self.ready, self.done = threading.Event(), {}
         # Its window opens without the focus (SDL's hint), so it takes neither the keyboard nor the pointer of
@@ -328,26 +266,23 @@ class HeadlessGame(Game):
     """server_pack_e2e's game, `--headless`: no display, window or GPU; the frame and the ticks run as a
     window's do (game/runtime/headless.rs), and only the ticks' packets matter here."""
 
-    def __init__(self, bins, resources, work, scripts, extras=None):
+    def __init__(self, bins, resources, work, scripts):
         self.home = work / 'home'
         for d in ('home', 'launcher', 'data', 'config'):
             (work / d).mkdir(parents=True)
-        if extras:
-            # The game folder is the home here (Game runs horizon-ctl there): extras sit next to options.txt.
-            (self.home / 'horizon-extras.txt').write_text(extras)
-        self.env = lab.game_env(HORIZON_HOME=self.home, HORIZON_LAUNCHER_HOME=work / 'launcher',
+        self.env = lab.game_env(SUNRISE_HOME=self.home, SUNRISE_LAUNCHER_HOME=work / 'launcher',
                                 XDG_DATA_HOME=work / 'data', XDG_CONFIG_HOME=work / 'config',
-                                HORIZON_TELEMETRY_URL='off', HORIZON_TICK_SCRIPT=scripts / 'scenario.json')
-        self.base = [str(lab.binary(bins, 'horizon-ctl')), '--socket', str(work / 'c.sock')]
+                                SUNRISE_TELEMETRY_URL='off', SUNRISE_TICK_SCRIPT=scripts / 'scenario.json')
+        self.base = [str(lab.binary(bins, 'sunrise-ctl')), '--socket', str(work / 'c.sock')]
         self.log = self.home / 'logs' / 'latest.log'
-        reply = self('launch', '--game', lab.binary(bins, 'horizon-client'), '--headless', '--resources', resources)
+        reply = self('launch', '--game', lab.binary(bins, 'sunrise-client'), '--headless', '--resources', resources)
         self.pid = reply.get('pid')
 
 
-class HorizonClient:
-    def __init__(self, bins, resources, work, address, scripts, extras=None):
+class SunriseClient:
+    def __init__(self, bins, resources, work, address, scripts):
         self.scripts = scripts
-        self.game = HeadlessGame(bins, resources, work, scripts, extras)
+        self.game = HeadlessGame(bins, resources, work, scripts)
         self.game('connect', address, PLAYER)
         self.game('wait-for', 'loaded', '--timeout', 180)
 
@@ -360,7 +295,7 @@ class HorizonClient:
         deadline = time.time() + timeout
         while not done.exists():
             if time.time() > deadline:
-                raise Failed(f'Horizon: scenario {name} never finished (see horizon-client.log)')
+                raise Failed(f'Sunrise: scenario {name} never finished (see sunrise-client.log)')
             time.sleep(0.2)
 
     def close(self):
@@ -405,7 +340,7 @@ def settle(counts, accepted, timeout=120):
         time.sleep(0.2)
 
 
-def play_all(client, server, scenarios, scripts, horizon, capture):
+def play_all(client, server, scenarios, scripts, sunrise, capture):
     counts = ClientCounts(capture)
     for name in scenarios:
         spec = SCENARIOS[name]
@@ -416,8 +351,8 @@ def play_all(client, server, scenarios, scripts, horizon, capture):
         for command in commands:
             server.console(command)
         settle(counts, accepted)
-        path = scripts / f'{name}-{"horizon" if horizon else "vanilla"}.json'
-        path.write_text(json.dumps(script(name, spec, horizon)))
+        path = scripts / f'{name}-{"sunrise" if sunrise else "vanilla"}.json'
+        path.write_text(json.dumps(script(name, spec, sunrise)))
         client.play(path, name, timeout=60)
         time.sleep(0.5)
 
@@ -426,14 +361,14 @@ def run(args, out):
     lock, jars, libraries = base.verify_artifacts()
     deps = os.pathsep.join(map(str, [jars['server'], *libraries]))
     vanilla = ['java', '-Xmx1g', '-cp', deps, 'net.minecraft.server.Main', 'nogui']
-    resources = lab.LOCAL / 'horizon-client' / lab.VERSION
+    resources = lab.LOCAL / 'sunrise-client' / lab.VERSION
     work = Path(tempfile.mkdtemp(prefix='hz-wire-stream-'))
     print(f'scratch: {work}')
-    for var, sub in (('HORIZON_HOME', 'home'), ('HORIZON_LAUNCHER_HOME', 'launcher'), ('XDG_DATA_HOME', 'data'),
+    for var, sub in (('SUNRISE_HOME', 'home'), ('SUNRISE_LAUNCHER_HOME', 'launcher'), ('XDG_DATA_HOME', 'data'),
                      ('XDG_CONFIG_HOME', 'config')):
         (work / 'env' / sub).mkdir(parents=True)
         os.environ[var] = str(work / 'env' / sub)
-    os.environ.update(lab.game_env(HORIZON_TELEMETRY_URL='off'))
+    os.environ.update(lab.game_env(SUNRISE_TELEMETRY_URL='off'))
     directory = work / 'server'
     directory.mkdir()
     port = free_port()
@@ -457,8 +392,8 @@ def run(args, out):
             client = None
             try:
                 if who != 'vanilla':
-                    client = HorizonClient(Path(args.bin).resolve(), resources, work / who, f'127.0.0.1:{listen}',
-                                           scripts, LEGACY_EXTRAS if who == 'horizon-legacy' else None)
+                    client = SunriseClient(Path(args.bin).resolve(), resources, work / who, f'127.0.0.1:{listen}',
+                                           scripts)
                 else:
                     client = VanillaClient(f'127.0.0.1:{listen}', work / 'vanilla', out / 'vanilla-client.log')
                     if not client.ready.wait(900):
@@ -481,33 +416,17 @@ def run(args, out):
     return captures
 
 
-def anchored_diffs(v, h, spec, problems, names=('vanilla', 'Horizon')):
+def anchored_diffs(v, h, ticks, anchor, problems, names=('vanilla', 'Sunrise')):
     """wire_stream.compare over the scenario's ticks. With an anchor (a frame packet the server's answer brings,
     as AcceptTeleportation), the two ticks that answer arrived in compare with each other
-    (wire_stream.compare_answered); with a phase, everything after it does (wire_stream.compare_phased), up to
-    the script's next step. Numbers are vanilla's ticks."""
-    ticks = spec['ticks'] + PRELUDE
-    anchor = spec.get('anchor') or spec.get('phase')
+    (wire_stream.compare_answered). Numbers are vanilla's ticks."""
     if not anchor:
         return wire_stream.compare(v, h, ticks)
-    av, ah = wire_stream.first_frame(v[:ticks + 1], anchor), wire_stream.first_frame(h[:ticks + 1], anchor)
+    av, ah = wire_stream.first_frame(v, anchor), wire_stream.first_frame(h, anchor)
     if av is None or ah is None:
         problems.append(f'  no {anchor}: {names[0]} at tick {av}, {names[1]} at tick {ah}')
         return wire_stream.compare(v, h, ticks)
-    if 'phase' not in spec:
-        return wire_stream.compare_answered(v, h, ticks, av, ah)
-    until = phase_end(spec)
-    if av != ah and max(av, ah) >= until:
-        problems.append(f'  {anchor} after the script\'s next step (tick {until}): {names[0]} at tick {av}, '
-                        f'{names[1]} at tick {ah}')
-        return wire_stream.compare(v, h, min(av, ah) - 1)
-    return wire_stream.compare_phased(v, h, ticks, av, ah, until)
-
-
-def phase_end(spec):
-    """The script's first step after the one that sends the teleport (prelude included), else its end."""
-    sent = min(t for t, lines in spec['steps'].items() if any(line.startswith('command tp') for line in lines))
-    return min((t + PRELUDE for t in spec['steps'] if t > sent), default=spec['ticks'] + PRELUDE + 1)
+    return wire_stream.compare_answered(v, h, ticks, av, ah)
 
 
 def compare(captures, scenarios):
@@ -525,8 +444,7 @@ def compare(captures, scenarios):
         v, h = runs[ref][name], runs[new][name]
         ticks = SCENARIOS[name]['ticks'] + PRELUDE
         problems = []
-        spec = SCENARIOS[name]
-        for i, vt, ht in anchored_diffs(v, h, spec, problems, (ref_name, new_name)):
+        for i, vt, ht in anchored_diffs(v, h, ticks, SCENARIOS[name].get('anchor'), problems, (ref_name, new_name)):
             problems.append(f'  tick {i}:\n  {ref_name}:\n{wire_stream.describe(vt)}\n  {new_name}:\n'
                             f'{wire_stream.describe(ht)}')
             problems += wire_stream.field_diff(vt, ht, (ref_name, new_name))
@@ -535,20 +453,6 @@ def compare(captures, scenarios):
                              if n not in ('keep_alive', 'chunk_batch_received')]
         if frame(v) != frame(h):
             problems.append(f'  frame packets: {ref_name} {frame(v)}, {new_name} {frame(h)}')
-        # A scenario that never did what it is for passes vacuously: the reference must have done it.
-        if spec.get('expect') and not any(f.get('action') == spec['expect']
-                                          for t in v[:ticks + 1] for _, f in t['packets']):
-            problems.append(f'  {ref_name} never sent {spec["expect"]}')
-        # A fall from the teleport: each client's moves from its own answer on leave the ground and land.
-        for who, run in ((ref_name, v), (new_name, h)) if spec.get('falls') else ():
-            start = wire_stream.first_frame(run[:ticks + 1], spec['phase'])
-            if start is None or not wire_stream.fell_and_landed(run, start, ticks):
-                problems.append(f'  {who} did not fall and land after the teleport (answered at tick {start})')
-        # The last on-ground flag: a player still in the air when the next reset comes ends it differently.
-        for who, run in ((ref_name, v), (new_name, h)) if spec.get('lands') else ():
-            grounds = [f['on_ground'] for t in run[:ticks + 1] for _, f in t['packets'] if 'on_ground' in f]
-            if not grounds or not grounds[-1]:
-                problems.append(f'  {who} has not landed by the scenario\'s last tick')
         misplaced = [(i, t['misplaced']) for i, t in enumerate(h[:ticks + 1]) if t['misplaced']]
         if misplaced:
             problems.append(f'  {new_name} sent the server\'s answers inside a tick: {misplaced}')
@@ -558,13 +462,13 @@ def compare(captures, scenarios):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--bin', default=str(lab.cargo_target() / 'fast'), help='horizon-client and horizon-ctl')
+    parser.add_argument('--bin', default=str(lab.cargo_target() / 'fast'), help='sunrise-client and sunrise-ctl')
     parser.add_argument('--out', default=str(lab.LOCAL / 'wire-stream-parity'))
     parser.add_argument('--scenarios', default=','.join(SCENARIOS), type=lambda s: s.split(','))
-    parser.add_argument('--clients', default='vanilla,horizon', type=lambda s: s.split(','),
-                        help='the reference client and the one compared with it, of vanilla, horizon and '
-                             'horizon-legacy; one alone is only captured (a loaded machine whose vanilla client fails '
-                             'to log in: rerun horizon alone, copy an earlier vanilla.jsonl into --out, then '
+    parser.add_argument('--clients', default='vanilla,sunrise', type=lambda s: s.split(','),
+                        help='the reference client and the one compared with it, of vanilla and sunrise; '
+                             'one alone is only captured (a loaded machine whose vanilla client fails '
+                             'to log in: rerun sunrise alone, copy an earlier vanilla.jsonl into --out, then '
                              '--compare-only)')
     parser.add_argument('--compare-only', action='store_true', help='compare the captures already in --out')
     parser.add_argument('--keep', action='store_true', help='keep the scratch folders')

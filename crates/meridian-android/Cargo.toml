@@ -4,26 +4,40 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "Meridian's Android entry: NativeActivity's android_main starts the game (libmeridian.so)"
+description = "Meridian's Android entry: NativeActivity's android_main boots the sunrise engine (libmeridian.so)"
 publish = false
 
 [lib]
 name = "meridian"
 crate-type = ["cdylib"]
 
-# Android only: on other targets this builds an empty library. No `controllers` feature (gilrs and
-# hidapi have no Android backend); phone gamepads go through horizon-client-render's android_gamepad.
+# Android only: on other targets this builds an empty library, so a host `cargo check` of this
+# crate stays cheap (docs/meridian.md, "Building"). No `controllers` feature: gilrs and hidapi
+# have no Android backend; a phone gamepad reaches the engine as a winit gamepad event once the
+# input bridge grows one (docs/meridian.md, "Roadmap").
 [target.'cfg(target_os = "android")'.dependencies]
-horizon-game = { path = "../horizon-game", default-features = false, features = ["audio", "horizon-extras"] }
-horizon-client = { path = "../horizon-client", default-features = false }
-horizon-client-render = { path = "../horizon-client-render" }
-horizon-guest-stack = { path = "../horizon-guest-stack" }
-horizon-mod-wasm = { path = "../horizon-mod-wasm" }
-horizon-protocol = { path = "../horizon-protocol", default-features = false }
+# The engine, as the official executable builds it (audio implies client; sunrise-extras is the
+# official in-game parts layer).
+sunrise-game = { path = "../sunrise-game", default-features = false, features = ["audio", "sunrise-extras"] }
+# The official registration: heartbeat, friends, captures, Discord, the launcher page and the
+# extras' HUD layers, exactly as `sunrise-official` wires them (docs/layers.md).
+sunrise-official = { path = "../sunrise-official" }
+# The platform API the shell's own hooks register through (`hooks::register`, `Insets`).
+sunrise-platform = { path = "../sunrise-platform" }
+# The Android bridge this crate fills in (the AndroidApp, the launcher hand-off, the touch
+# mapping the event loop consumes).
+sunrise-client-gameplay = { path = "../sunrise-client-gameplay", default-features = false }
+# The Microsoft sign-in the shell drives and the title screen shows (docs/meridian.md,
+# "Sign-in"): the device-code flow and the phone's account store, adapted from
+# meridian-launcher's account module.
+meridian-login = { path = "../meridian-login" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# The workspace patches crates-io winit to third_party/winit ([patch.crates-io]); this only
+# turns on the NativeActivity backend, exactly what android-activity 0.6 needs.
+winit = { version = "0.30.13", features = ["android-native-activity"] }
 jni = "0.21"
 libc = "0.2"
-winit = { version = "0.30.13", features = ["android-native-activity"] }
-zip = { version = "9.1.3", default-features = false, features = ["deflate"] }
 
 [lints]
 workspace = true

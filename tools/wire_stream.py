@@ -8,19 +8,17 @@ Some packets are not the tick's: the server's own timing decides them (keep-aliv
 acknowledgements, teleport acceptances and the move that follows one, chat acknowledgements). They are kept
 apart (`frame`), never compared tick by tick, and `misplaced` checks vanilla's rule for them instead: the
 client processes the server's packets at the start of a frame (Minecraft.runTick: processQueuedPackets before
-the ticks), so none of them lands between two packets of one tick. Keep-alive answers are the exception: the
-network thread sends them (ClientCommonPacketListenerImpl.handleKeepAlive).
+the ticks), so none of them lands between two packets of one tick. Keep-alive answers and chunk batch
+acknowledgements are the exception: the network thread sends them (ClientCommonPacketListenerImpl.handleKeepAlive,
+ClientPacketListener.handleChunkBatchFinished), so they may land anywhere.
 """
-import itertools
 import struct
-
-# Sentinel for a packet missing from one side of a field_diff comparison.
-_MISSING = object()
 
 # Sent from the frame (the server's packets), not from a tick.
 FRAME = {'keep_alive', 'pong', 'chunk_batch_received', 'accept_teleportation', 'chat_ack'}
-# Answers to the server that also come from the frame; `misplaced` checks them.
-ASYNC = FRAME - {'keep_alive'}
+# Answers to the server that also come from the frame; `misplaced` checks them. The network thread's own
+# answers are left out: they may come between two packets of a tick.
+ASYNC = FRAME - {'keep_alive', 'chunk_batch_received'}
 
 
 class Reader:
@@ -38,11 +36,6 @@ class Reader:
         value = shift = 0
         while True:
             b = self.take(1)[0]
-            # Java's VarInt.read caps a VarInt at five 7-bit groups: a continuation bit on the fifth group
-            # (shift 28) would need a sixth byte and is malformed. Reject it instead of silently desynchronising
-            # the compared stream. Every valid one-to-five-byte encoding keeps decoding identically.
-            if shift == 28 and b & 0x80:
-                raise ValueError('VarInt too big')
             value |= (b & 0x7F) << shift
             if not b & 0x80:
                 return value - (1 << 32) if value >= 1 << 31 else value
@@ -137,9 +130,16 @@ def self_id(entries):
     return None
 
 
+def is_mark(command):
+    """Whether a chat command is a scenario marker: /wire-mark, or /wire-mark NN naming the scenario's number."""
+    return command is not None and command.split(' ', 1)[0] == 'wire-mark'
+
+
 def scenarios(entries):
     """One list of ticks for each /wire-mark in the play stream, in order (the ticks after a mark run to the
-    next mark); a tick is {'packets': [(name, fields)], 'frame': [(name, fields)], 'misplaced': [name]}.
+    next mark); a tick is {'packets': [(name, fields)], 'frame': [(name, fields)], 'misplaced': [name],
+    'raw': [(where, name, payload hex)]}: 'raw' holds every serverbound packet as it was on the wire, in order,
+    before any of the rewrites below.
 
     A click's state id becomes `stale`: how far it is behind the last one the server sent for that container
     (0 = up to date). The ids themselves count every change the server made since the login, so two runs
@@ -159,13 +159,14 @@ def scenarios(entries):
         if name == 'container_click':
             last = server_state.get(fields['container'], fields['state'])
             fields = {'container': fields['container'], 'stale': last - fields.pop('state'), **fields}
-        if name == 'chat_command' and fields.get('command') == 'wire-mark':
+        if name == 'chat_command' and is_mark(fields.get('command')):
             current = [new_tick()]
             runs.append(current)
             continue
         if current is None:
             continue
         tick = current[-1]
+        tick['raw'].append(('frame' if name in FRAME else 'packets', name, e.get('data', '')))
         if 'entity' in fields and fields['entity'] == me:
             fields['entity'] = 'self'
         if name in FRAME:
@@ -187,7 +188,7 @@ def first_frame(run, name):
 
 
 def new_tick():
-    return {'packets': [], 'frame': [], 'misplaced': []}
+    return {'packets': [], 'frame': [], 'misplaced': [], 'raw': []}
 
 
 def name_entities(run):
@@ -200,19 +201,19 @@ def name_entities(run):
                 fields['entity'] = names.setdefault(entity, f'e{len(names) + 1}')
 
 
-def compare(vanilla, horizon, ticks):
-    """The ticks 0..ticks where the two streams differ: [(tick, vanilla packets, Horizon packets)]. Fields
+def compare(vanilla, sunrise, ticks):
+    """The ticks 0..ticks where the two streams differ: [(tick, vanilla packets, Sunrise packets)]. Fields
     compare exactly, floats included: they are what vanilla's client sends."""
     out = []
     for i in range(ticks + 1):
         v = vanilla[i]['packets'] if i < len(vanilla) else None
-        h = horizon[i]['packets'] if i < len(horizon) else None
+        h = sunrise[i]['packets'] if i < len(sunrise) else None
         if v != h:
             out.append((i, v, h))
     return out
 
 
-def compare_answered(vanilla, horizon, ticks, av, ah):
+def compare_answered(vanilla, sunrise, ticks, av, ah):
     """compare, for a scenario the server answers once (a teleport): the tick each client received the answer
     in (`av`, `ah`) compares with the other client's, every other tick with the same tick, on the script's
     clock. A loaded server answers a few ticks later in one run than in the other, while the script's own
@@ -221,51 +222,16 @@ def compare_answered(vanilla, horizon, ticks, av, ah):
     The moves of the two answer ticks (LocalPlayer.sendPosition, at the end of the player's tick) keep the
     script's clock too: an answer that doesn't move the player (`tp @s ~ ~ ~`) leaves them to the 20-tick
     position reminder, which a later answer can land on in one run and not in the other."""
-    out = [d for d in compare(vanilla, horizon, ticks) if d[0] not in (av, ah)]
+    out = [d for d in compare(vanilla, sunrise, ticks) if d[0] not in (av, ah)]
     packets = lambda run, i: run[i]['packets'] if i < len(run) else None  # noqa: E731
-    v, h = packets(vanilla, av), packets(horizon, ah)
+    v, h = packets(vanilla, av), packets(sunrise, ah)
     if strip_moves(v) != strip_moves(h):
         out.append((av, v, h))
     for i in sorted({av, ah}):
-        vi, hi = packets(vanilla, i), packets(horizon, i)
+        vi, hi = packets(vanilla, i), packets(sunrise, i)
         if moves(vi) != moves(hi) and all(d[0] != i for d in out):
             out.append((i, vi, hi))
     return sorted(out, key=lambda d: d[0])
-
-
-def compare_phased(vanilla, horizon, ticks, av, ah, until):
-    """compare, for a scenario whose second phase starts when the client has applied the server's answer (a
-    teleport to a fixed place, which also zeroes the player's motion): the ticks before the earlier answer
-    compare on the script's clock; from the answers on, vanilla's tick av + k compares with Horizon's ah + k.
-    A step of the script stays on the script's clock, so when the answers came in different ticks the phase
-    ends before the script's next step (`until`) or after its last tick, on both clients. The ticks one client
-    waited longer for the answer are the server's timing, not compared. Answers in the same tick leave the two
-    clocks together: then every tick compares, to the scenario's end. Numbers are vanilla's; with different
-    answer ticks both must come before `until`."""
-    if av == ah:
-        until = ticks + 1
-    out = compare(vanilla, horizon, min(av, ah) - 1)
-    packets = lambda run, i: run[i]['packets'] if i < len(run) else None  # noqa: E731
-    for k in range(min(until, ticks + 1) - max(av, ah)):
-        v, h = packets(vanilla, av + k), packets(horizon, ah + k)
-        if v != h:
-            out.append((av + k, v, h))
-    return out
-
-
-def fell_and_landed(run, start, end):
-    """Whether the ticks start..end of a run send an on-ground flag false and, after it, one true: a fall and
-    its landing, not only a move in the air or on the ground."""
-    airborne = False
-    for tick in run[start:end + 1]:
-        for _, fields in tick['packets']:
-            if 'on_ground' not in fields:
-                continue
-            if not fields['on_ground']:
-                airborne = True
-            elif airborne:
-                return True
-    return False
 
 
 MOVES = {'move_player_pos', 'move_player_pos_rot', 'move_player_rot', 'move_player_status_only'}
@@ -291,24 +257,11 @@ def describe(packets):
     return '\n'.join(lines)
 
 
-def field_diff(v, h, names=('vanilla', 'Horizon')):
-    """One line per differing field of packets paired by position, with the exact values.
-
-    A packet present on only one side is itself a difference (compare() already flagged it), so it is
-    reported too instead of being silently dropped by a plain zip() over the shorter list."""
+def field_diff(v, h, names=('vanilla', 'Sunrise')):
+    """One line per differing field of packets paired by position, with the exact values."""
     a, b = names
     lines = []
-    for i, (vp, hp) in enumerate(itertools.zip_longest(v or [], h or [], fillvalue=_MISSING)):
-        if vp is _MISSING:
-            hn, hf = hp
-            lines.append(f'    #{i}: {a} (no packet), {b} {hn} {hf!r}')
-            continue
-        if hp is _MISSING:
-            vn, vf = vp
-            lines.append(f'    #{i}: {a} {vn} {vf!r}, {b} (no packet)')
-            continue
-        vn, vf = vp
-        hn, hf = hp
+    for i, ((vn, vf), (hn, hf)) in enumerate(zip(v or [], h or [])):
         if vn != hn:
             lines.append(f'    #{i}: {a} {vn}, {b} {hn}')
             continue

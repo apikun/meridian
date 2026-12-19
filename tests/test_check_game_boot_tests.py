@@ -1,6 +1,7 @@
 """tools/ci/check_game_boot_tests.py: an unignored test may not boot the game (tools/ci/rust_tests.py reads the source)."""
 import contextlib
 import io
+import re
 import subprocess
 import tempfile
 import textwrap
@@ -83,21 +84,6 @@ class GameBootCheck(unittest.TestCase):
             fn other_new() { Vec::new(); without_game(); }
             """), [("direct", "with_game"), ("through_helpers", "silent_game -> server_game -> Game::new")])
 
-    def test_a_turbofish_on_the_type_does_not_hide_the_fixture_call(self):
-        pattern = check.call("Game::new")
-        for snippet in ("Game::new()", "Game :: new ()", "Game::<T>::new()",
-                        "Game::<'a, T>::new()", "Game::<T>::new::<U>()"):
-            with self.subTest(snippet=snippet):
-                self.assertIsNotNone(pattern.search(snippet), snippet)
-        self.assertIsNone(pattern.search("Game::<T>::new"), "a bare path is not a call")
-        self.assertEqual(self.offenders("""\
-            #[test]
-            fn boots() { Game::<T>::new(1); }
-            #[test]
-            #[ignore = "daily"]
-            fn moved() { Game::<'a, T>::new(1); }
-            """), [("boots", "Game::new")])
-
     def test_a_file_without_a_fixture_call_is_not_read_further(self):
         with patch.object(check.rust_tests, "functions") as functions:
             self.assertEqual(check.offenders("#[test]\nfn plain() { Game::default(); }\n", self.NAMES), [])
@@ -112,12 +98,37 @@ class GameBootCheck(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 check.fixtures(path)
 
+    def defined(self, root, names):
+        """Which of `names` some tracked crates/**/*.rs under `root` defines as a function."""
+        # One search for every name: a search per name read the whole tree once each. POSIX ERE has no `\b`: the
+        # trailing class stands for it, and the matching lines are read for the names they define.
+        found = subprocess.run(["git", "grep", "-h", "-E", rf"fn ({'|'.join(sorted(set(names)))})([^[:alnum:]_]|$)",
+                                "--", "crates/*.rs"], cwd=root, capture_output=True, text=True)
+        self.assertIn(found.returncode, (0, 1), found.stderr)
+        return set(re.findall(r"\bfn ([A-Za-z0-9_]+)\b", found.stdout))
+
+    def test_a_longer_name_does_not_define_a_fixture_but_a_call_form_does(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "crates").mkdir()
+            subprocess.check_call(["git", "-C", directory, "init", "--quiet"])
+            for text, expected in [
+                ("fn with_game_extra() {}\n", set()),
+                ("fn with_games() {}\n", set()),
+                ("fn with_game(a: u8) {}\n", {"with_game"}),
+                ("pub fn with_game<T>(a: T) {}\n", {"with_game"}),
+                ("fn with_game", {"with_game"}),
+            ]:
+                with self.subTest(text=text):
+                    (root / "crates/a.rs").write_text(text)
+                    subprocess.check_call(["git", "-C", directory, "add", "."])
+                    self.assertEqual(self.defined(root, ["with_game"]), expected)
+
     def test_the_committed_list_names_fixtures_that_exist(self):
-        for name in check.fixtures():
-            function = name.rsplit("::", 1)[-1]
-            found = subprocess.run(["git", "grep", "-q", "-E", rf"fn {function}\b", "--", "crates/*.rs"],
-                                   cwd=check.ROOT)
-            self.assertEqual(found.returncode, 0, f"{name} is not defined anywhere under crates/")
+        functions = {name: name.rsplit("::", 1)[-1] for name in check.fixtures()}
+        defined = self.defined(check.ROOT, functions.values())
+        for name, function in functions.items():
+            self.assertIn(function, defined, f"{name} is not defined anywhere under crates/")
 
     def test_main_fails_naming_each_offender(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -1,18 +1,17 @@
 #!/usr/bin/env python3
 """Check that built-in outside addresses stay where docs/layers.md says (the "Built-in addresses" section).
 
-Reads the string literals of shipped Rust (every crate tools/layers.json doesn't call a tool, and the launcher),
+Reads the string literals of shipped Rust (every crate tools/layers.json doesn't call a tool),
 without tests, examples or #[cfg(test)] modules, and finds the hosts in them: a URL's host anywhere in a string,
-or a whole string that is a host name (`play.playhorizon.dev`, `stun.l.google.com:19302`). Placeholders
+or a whole string that is a host name (`play.playsunrise.net`, `stun.l.google.com:19302`). Placeholders
 (`example.com`, `*.test`, `*.invalid`, `localhost`) and loopback, private and documentation IPs are skipped.
 tools/addresses.json says where each host may be:
-- `homes`: the files that hold the Horizon layer's addresses; anything goes there;
+- `homes`: the files that hold the Sunrise layer's addresses; anything goes there;
 - `vanilla`: the endpoints vanilla itself contacts; allowed anywhere;
 - `not_addresses`: strings that look like hosts but are not contacted (a suffix matcher, a translation key);
-- `allowed`: today's addresses outside a home, "path host". They only go away: with --base, a branch may move
-  an entry to another file but may not add a host nor grow the list. A changed sync-baseline declaration,
-  verified by merge_base.sync_provenance, may restore exact rows from that upstream commit's inventory;
-  only those newly restored rows are excluded from the growth comparison.
+- `renamed_hosts`: a host's old name to its new one, so renaming a domain doesn't count as adding a host;
+- `allowed`: today's addresses outside a home, "path host". Unused entries fail the check. With --base, a branch
+  may move an entry to another file but may not add a host nor grow the list.
 
     python3 tools/check_addresses.py                     # the check
     python3 tools/check_addresses.py --base origin/main  # and nothing added since the base
@@ -30,6 +29,8 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
 CONFIG_PATH = "tools/addresses.json"
 DOC = "docs/layers.md#built-in-addresses"
 # A whole string is taken for a host name only with one of these endings: translation keys end in words
@@ -38,85 +39,11 @@ TLDS = "com|net|org|dev|gg|io|ms|me|app|xyz|co|za|uk|de|fr|tv|eu|ch|nl|ru|jp|au|
 HOST = r"(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:" + TLDS + r")"
 URL = re.compile(r"\b(?:https?|wss?)://(?:[^/@\s\"]*@)?(\[[0-9a-f:]+\]|[a-z0-9.-]+)", re.I)
 WHOLE = re.compile(r"^(" + HOST + r"|(?:\d{1,3}\.){3}\d{1,3})(?::\d{1,5})?(?:/\S*)?$", re.I)
-# Files with neither a URL nor a whole-string host skip the tokenizer. Rust's hex/Unicode escapes and
-# line continuations can build or split an ASCII host while the raw source has no plain host and no
-# "://", so those escape signatures also send a file to the tokenizer (the simple escapes cannot form
-# a host character). This is a cheap hint, not a decode: raw strings, comments and #[cfg(test)] items
-# are still excluded downstream.
-_ESCAPE_HINT = r"\\x[0-9a-fA-F]{2}|\\u\{[0-9a-fA-F_]+\}|\\\r?\n"
-MAYBE_HOST = re.compile(r"://|\"" + HOST + r"(?::\d+)?[\"/]|\"(?:\d{1,3}\.){3}\d{1,3}|" + _ESCAPE_HINT, re.I)
+# Files with neither a URL nor a whole-string host skip the tokenizer.
+MAYBE_HOST = re.compile(r"://|\"" + HOST + r"(?::\d+)?[\"/]|\"(?:\d{1,3}\.){3}\d{1,3}", re.I)
 TEST_MOD = re.compile(r"#\[cfg\((?:all\()?test\b[^\]]*\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*;")
 PLACEHOLDER = re.compile(r"(^|\.)(example(\.(com|net|org))?|test|invalid|localhost|local)$")
 SKIP_DIRS = {"tests", "examples", "benches", "fixtures", "target"}
-
-# Rust's ordinary-string escapes. Raw strings are decoded nowhere (see tokenize); these apply only to `"..."`.
-_RUST_SIMPLE_ESCAPES = {"n": "\n", "r": "\r", "t": "\t", "0": "\0", "\\": "\\", '"': '"', "'": "'"}
-_RUST_HEX = "0123456789abcdefABCDEF"
-_RUST_WS = " \t\r\n\x0b\x0c"
-
-
-def _decode_rust_string(raw):
-    """Decoded value of an ordinary Rust string literal's contents.
-
-    Covers every escape valid in a shipped Rust string: \\n \\r \\t \\0 \\\\ \\" \\', ASCII \\xNN,
-    \\u{...} (a hex digit followed by hex digits/underscores) and backslash-newline whitespace continuation.
-    A sequence this decoder does not recognize is kept verbatim: invalid Rust cannot be in shipped
-    source, and leaving it visible is safer than silently rewriting what the scanner read.
-    """
-    out, i, n = [], 0, len(raw)
-    while i < n:
-        c = raw[i]
-        if c != "\\":
-            out.append(c)
-            i += 1
-            continue
-        if i + 1 >= n:
-            out.append(c)
-            i += 1
-            continue
-        e = raw[i + 1]
-        if e in _RUST_SIMPLE_ESCAPES:
-            out.append(_RUST_SIMPLE_ESCAPES[e])
-            i += 2
-        elif e == "x" and i + 3 < n and raw[i + 2] in _RUST_HEX and raw[i + 3] in _RUST_HEX:
-            value = int(raw[i + 2:i + 4], 16)
-            if value < 0x80:  # Rust requires ASCII for \xNN in a string literal.
-                out.append(chr(value))
-            else:
-                out.append(raw[i:i + 4])
-            i += 4
-        elif raw.startswith("u{", i + 1):
-            close = raw.find("}", i + 3)
-            body = raw[i + 3:close] if close > 0 else ""
-            # rustc accepts a hex digit followed by any mix of hex digits and underscores: internal
-            # repeats and a trailing underscore are valid, a leading underscore is not (verified with
-            # rustc 1.99.1). Ignore underscores when counting the 1..6 actual hex digits to validate.
-            digits = None
-            if body and body[0] in _RUST_HEX and all(d == "_" or d in _RUST_HEX for d in body):
-                candidate = body.replace("_", "")
-                if 1 <= len(candidate) <= 6:
-                    digits = candidate
-            if digits:
-                value = int(digits, 16)
-                if value <= 0x10FFFF and not 0xD800 <= value <= 0xDFFF:
-                    out.append(chr(value))
-                    i = close + 1
-                    continue
-            end = close + 1 if close > 0 else n
-            out.append(raw[i:end])  # malformed or out-of-range: keep it visible
-            i = end
-        elif e in "\r\n":
-            # Line continuation: the backslash, its newline and the following ASCII whitespace vanish.
-            j = i + 2
-            if e == "\r" and j < n and raw[j] == "\n":
-                j += 1
-            while j < n and raw[j] in _RUST_WS:
-                j += 1
-            i = j
-        else:
-            out.append(raw[i:i + 2])
-            i += 2
-    return "".join(out)
 
 
 def tokenize(text):
@@ -161,9 +88,7 @@ def tokenize(text):
             j = i + 1
             while j < n and text[j] != '"':
                 j += 2 if text[j] == "\\" else 1
-            # Keep the source offset (for #[cfg(test)] ranges) and the masked span (for brace
-            # matching), but hand the scanner the literal's decoded value, not its spelling.
-            out.append((i + 1, _decode_rust_string(text[i + 1:j])))
+            out.append((i + 1, text[i + 1:j]))
             blank(i + 1, j)
             i = j + 1
         elif c == "'":
@@ -232,7 +157,7 @@ def module_dir(path):
 def shipped_files():
     """The shipped Rust files, relative to the root, minus test modules."""
     layers = json.loads((ROOT / "tools" / "layers.json").read_text())["crates"]
-    roots = [ROOT / "launcher" / "src"]
+    roots = []
     for crate in sorted((ROOT / "crates").iterdir()):
         if (crate / "src").is_dir() and layers.get(crate.name) != "tool":
             roots.append(crate / "src")
@@ -301,8 +226,8 @@ def scan(files=None):
     return found
 
 
-def check(config, found, base=None, upstream_rows=frozenset()):
-    """(problems, notes)."""
+def check(config, found, base=None):
+    """Violations of the address list and its shrinking-only policy."""
     homes = set(config.get("homes", []))
     vanilla = set(config.get("vanilla", []))
     not_addresses = config.get("not_addresses", {})
@@ -311,26 +236,26 @@ def check(config, found, base=None, upstream_rows=frozenset()):
     for rel, host in sorted(found):
         if rel in homes or host in vanilla or any(host == h or host.endswith("." + h) for h in vanilla):
             continue
-        if host in not_addresses:
+        if host in not_addresses or f"{rel} {host}" in not_addresses:
             continue
         if (rel, host) in allowed:
             used.add((rel, host))
             continue
         problems.append(f"{rel}: {host} is a built-in address outside the address list. A vanilla endpoint goes in "
-                        f"'vanilla', anything else in the Horizon layer's address home ({DOC})")
+                        f"'vanilla', anything else in the Sunrise layer's address home ({DOC})")
     if base is not None:
-        before = {tuple(entry.split(" ", 1)) for entry in base.get("allowed", [])}
-        restored = (allowed - before) & upstream_rows
-        effective = allowed - restored
-        new_hosts = {host for _, host in effective} - {host for _, host in before}
+        renamed = config.get("renamed_hosts", {})
+        before = {(rel, renamed.get(host, host)) for rel, host in
+                  (tuple(entry.split(" ", 1)) for entry in base.get("allowed", []))}
+        new_hosts = {host for _, host in allowed} - {host for _, host in before}
         for host in sorted(new_hosts):
             problems.append(f"{host}: added to 'allowed' in {CONFIG_PATH}; new addresses go in a home ({DOC})")
-        if len(effective) > len(before):
+        if len(allowed) > len(before):
             problems.append(f"'allowed' in {CONFIG_PATH} grew from {len(before)} to {len(allowed)} entries; it only "
                             f"shrinks ({DOC})")
-    notes = [f"{rel} {host}: no longer there; you can remove it from 'allowed' in {CONFIG_PATH}"
-             for rel, host in sorted(allowed - used)]
-    return problems, notes
+    for rel, host in sorted(allowed - used):
+        problems.append(f"{rel} {host}: unused allowance; remove it from 'allowed' in {CONFIG_PATH}")
+    return problems
 
 
 def base_config(base):
@@ -338,24 +263,14 @@ def base_config(base):
     merge_base = subprocess.run(["git", "merge-base", base, "HEAD"], capture_output=True, text=True, cwd=ROOT)
     if merge_base.returncode != 0:
         return None
-    shown = subprocess.run(["git", "show", f"{merge_base.stdout.strip()}:{CONFIG_PATH}"], capture_output=True,
-                           text=True, cwd=ROOT)
-    return json.loads(shown.stdout) if shown.returncode == 0 else None
+    # A baseline that is there but can't be read stops the check (merge_base.text_at).
+    text = _merge_base().text_at(merge_base.stdout.strip(), CONFIG_PATH, ROOT)
+    return json.loads(text) if text is not None else None
 
 
 def _merge_base():
-    if __package__:
-        from . import merge_base
-    else:
-        import merge_base
+    from tools import merge_base
     return merge_base
-
-
-def restored_upstream_rows(base):
-    """Allow exact upstream rows only for a changed, verified sync declaration."""
-    config, errors = _merge_base().verified_sync_config(base, CONFIG_PATH)
-    rows = {tuple(row.split(" ", 1)) for row in config.get("allowed", [])} if config is not None else set()
-    return rows, errors
 
 
 def main(argv=None):
@@ -379,16 +294,7 @@ def main(argv=None):
             print(f"{host}: {', '.join(sorted(by_host[host]))}")
         return 0
     base = base_config(args.base) if args.base else None
-    problems, notes = check(config, found, base)
-    if args.base and (problems or config != base):
-        # Only a violation, or an inventory that differs from the base's, can need rows a verified sync restored:
-        # every other run stays off the network.
-        upstream_rows, provenance = restored_upstream_rows(args.base)
-        if upstream_rows or provenance:
-            problems, notes = check(config, found, base, upstream_rows)
-        problems = provenance + problems
-    for note in notes:
-        print(f"note: {note}")
+    problems = check(config, found, base)
     if problems:
         print(f"Address check failed ({DOC}):")
         for problem in problems:

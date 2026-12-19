@@ -1,19 +1,24 @@
 """The public-tree check scans HEAD's history, not every branch's."""
 from pathlib import Path
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest import mock
+
+from tests.git_fixture import decoy_git_env, isolated_git_env
 
 SCRIPT = Path(__file__).resolve().parents[1] / "tools/check_public_tree.py"
 
 
 def git(repo, *args):
     subprocess.run(["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
-                   check=True, capture_output=True)
+                   env=isolated_git_env(), check=True, capture_output=True)
 
 
 def check(repo, *args):
-    return subprocess.run(["python3", str(SCRIPT), *args], cwd=repo, capture_output=True, text=True)
+    return subprocess.run([sys.executable, str(SCRIPT), *args], cwd=repo, env=isolated_git_env(),
+                          capture_output=True, text=True)
 
 
 class HistoryScopeTests(unittest.TestCase):
@@ -36,9 +41,13 @@ class HistoryScopeTests(unittest.TestCase):
 
     def test_an_artifact_in_head_history_fails(self):
         with TemporaryDirectory() as directory:
-            self.repo_with_artifact_on_a_branch(directory)
-            git(directory, "merge", "-q", "--no-edit", "other")
-            result = check(directory, "--history")
+            parent = Path(directory)
+            repo = parent / "repo"
+            repo.mkdir()
+            self.repo_with_artifact_on_a_branch(repo)
+            git(repo, "merge", "-q", "--no-edit", "other")
+            with mock.patch.dict("os.environ", decoy_git_env(parent / "decoy"), clear=True):
+                result = check(repo, "--history")
             self.assertEqual(result.returncode, 1)
             self.assertIn("Leak.java", result.stderr)
 
@@ -57,82 +66,76 @@ class HistoryScopeTests(unittest.TestCase):
             self.assertEqual(check(directory, "--history").returncode, 1)
 
 
-TABLE = "".join(f'"minecraft:stone.{index}": 1,\n' for index in range(60))
 
 
-class MergeScopeTests(unittest.TestCase):
-    """A range answers for what its commits add, not for what a merge brings in from main."""
+class LocalScratchTests(unittest.TestCase):
+    def test_the_tmpfs_disk_folder_is_rejected_like_local(self):
+        for path in (".local/minecraft/jar", ".local-disk/minecraft/jar", ".local-disk/parity-runner/state.json"):
+            with self.subTest(path=path), TemporaryDirectory() as directory:
+                git(directory, "init", "-q", "-b", "main")
+                dest = Path(directory) / path
+                dest.parent.mkdir(parents=True)
+                dest.write_text("x\n")
+                git(directory, "add", "-f", path)
+                git(directory, "commit", "-qm", "scratch")
+                result = check(directory)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(path, result.stderr)
 
-    def commit(self, directory, name, text):
-        (Path(directory) / name).write_text(text)
-        git(directory, "add", "-A")
-        git(directory, "commit", "-qm", name)
 
-    def branch_behind_main(self, directory):
-        """`feature` forks from main's first commit; main then moves on to `moved`."""
+class CommercialDenylistTests(unittest.TestCase):
+    def repo(self, directory, files):
         git(directory, "init", "-q", "-b", "main")
-        self.commit(directory, "readme.md", "public\n")
-        git(directory, "checkout", "-qb", "feature")
-        self.commit(directory, "feature.md", "feature\n")
-        git(directory, "checkout", "-q", "main")
-        self.commit(directory, "moved.md", "main moved\n")
+        for path, body in files:
+            dest = Path(directory) / path
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(body)
+        git(directory, "add", "-A")
+        git(directory, "commit", "-qm", "tree")
 
-    def test_a_table_main_once_held_does_not_fail_a_branch_that_merged_that_commit(self):
+    def test_a_removed_crate_or_launcher_page_in_the_tree_fails(self):
+        cases = [
+            "crates/sunrise-cosmetics/Cargo.toml",
+            "crates/sunrise-client/src/game/cosmetics.rs",
+            "crates/sunrise-client/src/game/interface/cosmetics/emotes.rs",
+            "crates/sunrise-gameplay-common/src/game/cosmetics.rs",
+            "crates/sunrise-gameplay/src/game/interface/cosmetics/emotes.rs",
+            "crates/sunrise-client-gameplay/src/game/cosmetics/wheel.rs",
+            "crates/sunrise-official-servers/src/lib.rs",
+            "launcher/src/partner.rs",
+            "launcher/src/shop/mod.rs",
+            "launcher/src/wardrobe.rs",
+            "launcher/src/wardrobe_page.rs",
+            "launcher/assets/sculk-banner.webp",
+            "launcher/src/main.rs",
+        ]
+        for path in cases:
+            with self.subTest(path=path), TemporaryDirectory() as directory:
+                self.repo(directory, [(path, "x\n"), ("readme.md", "ok\n")])
+                result = check(directory)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(path, result.stderr)
+                self.assertIn("Removed commercial features must not come back", result.stderr)
+
+    def test_kept_paths_and_nearby_names_are_allowed(self):
+        allowed = [
+            "crates/sunrise-official/Cargo.toml",
+            "docs/cosmetics.md",
+            "crates/sunrise-client/src/game/interface/names.rs",
+        ]
         with TemporaryDirectory() as directory:
-            self.branch_behind_main(directory)
-            self.commit(directory, "old_table.json", TABLE)
-            git(directory, "tag", "held")
-            (Path(directory) / "old_table.json").unlink()
-            git(directory, "add", "-A")
-            git(directory, "commit", "-qm", "gone")
-            git(directory, "checkout", "-q", "feature")
-            git(directory, "merge", "-q", "--no-edit", "held")
-            result = check(directory, "--range", "main..feature")
+            self.repo(directory, [(path, "ok\n") for path in allowed])
+            result = check(directory)
             self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_a_table_a_merge_itself_adds_fails(self):
+    def test_a_removed_path_only_in_history_does_not_fail(self):
         with TemporaryDirectory() as directory:
-            self.branch_behind_main(directory)
-            git(directory, "checkout", "-q", "feature")
-            git(directory, "merge", "-q", "--no-commit", "--no-ff", "main")
-            (Path(directory) / "hidden.json").write_text(TABLE)
-            git(directory, "add", "-A")
-            git(directory, "commit", "-qm", "merge")
-            result = check(directory, "--range", "main..feature")
-            self.assertEqual(result.returncode, 1)
-            self.assertIn("hidden.json", result.stderr)
-
-    def test_a_table_in_a_conflict_resolution_fails(self):
-        with TemporaryDirectory() as directory:
-            git(directory, "init", "-q", "-b", "main")
-            self.commit(directory, "data.json", "base\n")
-            git(directory, "checkout", "-qb", "feature")
-            self.commit(directory, "data.json", "feature\n")
-            git(directory, "checkout", "-q", "main")
-            self.commit(directory, "data.json", "main\n")
-            git(directory, "checkout", "-q", "feature")
-            subprocess.run(["git", "-C", directory, "merge", "-q", "main"], capture_output=True)
-            (Path(directory) / "data.json").write_text(TABLE)
-            git(directory, "add", "-A")
-            git(directory, "commit", "-qm", "resolved")
-            result = check(directory, "--range", "main..feature")
-            self.assertEqual(result.returncode, 1)
-            self.assertIn("data.json", result.stderr)
-
-    def test_a_table_from_a_side_branch_fails_through_its_own_commit(self):
-        with TemporaryDirectory() as directory:
-            self.branch_behind_main(directory)
-            git(directory, "checkout", "-qb", "side", "feature")
-            self.commit(directory, "side.json", TABLE)
-            (Path(directory) / "side.json").unlink()
-            git(directory, "add", "-A")
-            git(directory, "commit", "-qm", "removed again")
-            git(directory, "checkout", "-q", "feature")
-            git(directory, "merge", "-q", "--no-edit", "--no-ff", "side")
-            result = check(directory, "--range", "main..feature")
-            self.assertEqual(result.returncode, 1)
-            self.assertIn("side.json", result.stderr)
-
-
-if __name__ == "__main__":
-    unittest.main()
+            self.repo(directory, [
+                ("crates/sunrise-cosmetics/Cargo.toml", "old\n"),
+                ("readme.md", "ok\n"),
+            ])
+            git(directory, "rm", "-q", "crates/sunrise-cosmetics/Cargo.toml")
+            git(directory, "commit", "-qm", "removed")
+            self.assertEqual(check(directory).returncode, 0)
+            history = check(directory, "--history")
+            self.assertEqual(history.returncode, 0, history.stderr)

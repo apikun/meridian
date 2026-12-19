@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Where the order entities join the world changes what they do, on a dedicated server, against vanilla's (#6509).
 
-Vanilla ticks the entities of a level in the order they joined, whatever their kind. Horizon ticks one kind after
+Vanilla ticks the entities of a level in the order they joined, whatever their kind. Sunrise ticks one kind after
 another (boats and minecarts first, then bolts, bobbers, tridents, rockets, items, arrows, mobs, orbs, falling blocks,
 TNT). #6509 says to change the cross-kind order only once a harness shows where vanilla differs; this is that harness,
 and it changes nothing. It measures, it does not fix.
 
-A vanilla dedicated server and Horizon's (`horizon-client --dedicated --nogui`) each serve the same flat world with
+A vanilla dedicated server and Sunrise's (`sunrise-client --dedicated --nogui`) each serve the same flat world with
 nobody on it. Every case is a small cell of two kinds, 10 blocks or more from the next cell and inside force-loaded
 (ticking) chunks, summoned by console in one order and then the other (`a-first`, `b-first`: the ids rise with the join).
 Ticking is frozen and stepped one tick at a time; after each tick the Pos and Motion (and Health, fuse, orb value,
@@ -18,9 +18,9 @@ item count where the kind has one) of every entity of every cell are read. Famil
 - ride: a pig rides a moving boat, minecart or pig (`/ride`), the rider or the vehicle joined first;
 - push: a boat, minecart or pig runs into a pig, boat, minecart or itself; two items or two orbs that merge.
 
-Per cell the report gives: Horizon against vanilla (first tick that differs, values off, largest difference), and
-whether the join order changes the result on vanilla itself (`order matters`) and on Horizon. A cell where vanilla's
-result does not depend on the order is a control: Horizon must match it. KNOWN lists the cells where Horizon still
+Per cell the report gives: Sunrise against vanilla (first tick that differs, values off, largest difference), and
+whether the join order changes the result on vanilla itself (`order matters`) and on Sunrise. A cell where vanilla's
+result does not depend on the order is a control: Sunrise must match it. KNOWN lists the cells where Sunrise still
 differs from vanilla and why: they are printed on every run so they stay visible, and do not fail the harness; a cell
 that matches again is reported and should leave the list. A cell that differs and is not in KNOWN fails, and so does a
 cell in which nothing moves on vanilla (it would match vacuously).
@@ -35,16 +35,11 @@ import subprocess
 import sys
 import time
 
-try:
-    from . import fast_bins, lab, test_rust_parity as base
-    from .test_dedicated_server_parity import Server, free_port
-    from .test_locator_bar_parity import generate_world
-except ImportError:
-    import fast_bins
-    import lab
-    import test_rust_parity as base
-    from test_dedicated_server_parity import Server, free_port
-    from test_locator_bar_parity import generate_world
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from tools import lab, test_rust_parity as base
+from tools.test_dedicated_server_parity import Server, free_port
+from tools.test_locator_bar_parity import generate_world
 
 NAME = 'tick-order-parity'
 TOLERANCE = float(os.environ.get('TICK_ORDER_TOLERANCE', '1e-6'))  # 0 for exact
@@ -65,13 +60,13 @@ PROPERTIES = {
     'spawn-animals': 'false',
     'spawn-npcs': 'false',
 }
-# Cells where Horizon differs from vanilla on current main, and why. Filled from the measured run (see the pull request).
+# Cells where Sunrise differs from vanilla on current main, and why. Filled from the measured run (see the pull request).
 R_order_wind = (
-    "vanilla's result depends on which joined first; Horizon ticks this kind in its own fixed place relative to the wind charge")
+    "vanilla's result depends on which joined first; Sunrise ticks this kind in its own fixed place relative to the wind charge")
 R_order_blast = (
-    "vanilla's result depends on which joined first; Horizon ticks this kind in its own fixed place relative to the primed TNT")
+    "vanilla's result depends on which joined first; Sunrise ticks this kind in its own fixed place relative to the primed TNT")
 R_order_other = (
-    "vanilla's result depends on which joined first; Horizon's does not (it ticks by kind)")
+    "vanilla's result depends on which joined first; Sunrise's does not (it ticks by kind)")
 R_same = (
     "differs the same in both orders, so not a join-order result (vanilla's does not depend on it): placement or damage, left as measured")
 KNOWN = {
@@ -190,7 +185,7 @@ def cells():
 
 
 def selector(index, entity):
-    """The entity as the nearest of its kind to where it joined: tags are not found on every kind in Horizon
+    """The entity as the nearest of its kind to where it joined: tags are not found on every kind in Sunrise
     (rockets, tridents, falling blocks), so the selector uses the type and the start."""
     who, kind, dx, dy, dz, _ = entity
     ox, oy, oz = cell_origin(index)
@@ -346,21 +341,8 @@ def run_side(label, command, build, world, all_cells):
 
 # ---- comparison ---------------------------------------------------------------------------------------------
 
-NUMBER = r'-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?'
-
-
 def numbers(text):
-    return [float(t) for t in re.findall(NUMBER, text)]
-
-
-def normalized(text):
-    """Whitespace-collapsed text, so a line wrap is not a difference; None stays distinct from any string."""
-    return re.sub(r'\s+', ' ', text).strip() if text is not None else None
-
-
-def non_numeric(text):
-    """The text with each number blanked out: the feedback a numeric tolerance may not excuse."""
-    return re.sub(NUMBER, '#', text)
+    return [float(t) for t in re.findall(r'-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?', text)]
 
 
 def values(history):
@@ -371,24 +353,15 @@ def values(history):
 
 def compare(one, other):
     """(values off, first tick that differs, largest difference, total) between two cells' values, by key: a value
-    one side lacks counts as infinitely far. Two texts match only when they are identical after whitespace
-    normalization, or differ solely in numbers that are within TOLERANCE and leave the same non-numeric feedback."""
+    one side lacks counts as infinitely far."""
     off, first, worst = 0, None, 0.0
     for key in sorted(set(one) | set(other), key=lambda k: (int(k[0]), k[1], k[2])):
-        left, right = normalized(one.get(key)), normalized(other.get(key))
+        left, right = one.get(key), other.get(key)
         if left == right:
             continue
-        if left is None or right is None:
-            off += 1
-            first = int(key[0]) if first is None else first
-            worst = float('inf')
-            continue
-        a, b = numbers(left), numbers(right)
-        # Numeric tolerance may only excuse a difference in the numbers themselves: any change to the surrounding
-        # text (a name, a unit, a word such as 'gone') is a real difference even when neither side holds a digit.
-        delta = (max((abs(x - y) for x, y in zip(a, b)), default=0.0)
-                 if non_numeric(left) == non_numeric(right) and len(a) == len(b) else float('inf'))
-        if delta > TOLERANCE:
+        a, b = numbers(left or ''), numbers(right or '')
+        delta = max((abs(x - y) for x, y in zip(a, b)), default=0.0) if left and right and len(a) == len(b) else float('inf')
+        if delta > TOLERANCE or left is None or right is None:
             off += 1
             first = int(key[0]) if first is None else first
             worst = max(worst, delta)
@@ -405,9 +378,9 @@ def moved(rows, whos):
     return sum(1 for k in first if first[k] != last[k])
 
 
-def report(vanilla, horizon):
+def report(vanilla, sunrise):
     """Rows of the table and the cells that fail."""
-    v, h = values(vanilla), values(horizon)
+    v, h = values(vanilla), values(sunrise)
     lines, failed, fixed, vacuous = [], [], [], []
     names = list(v)
     for name in names:
@@ -416,7 +389,7 @@ def report(vanilla, horizon):
         van_matters = compare(v[name], v[other])[0] > 0
         hor_matters = compare(h[name], h[other])[0] > 0
         status = 'match' if off == 0 else f'DIFF first tick {first}, {off} of {total} values, largest {worst:.4g}'
-        lines.append(f'{name:46} {status:62} order matters: vanilla {"yes" if van_matters else "no "}, horizon '
+        lines.append(f'{name:46} {status:62} order matters: vanilla {"yes" if van_matters else "no "}, sunrise '
                      f'{"yes" if hor_matters else "no"}')
         # a wind burst does not push an item: that cell is a control and may stay still
         if moved(v[name], 'b' if name.startswith(('wind', 'blast')) else 'ab') == 0 and not name.startswith('wind:wind_charge+item'):
@@ -434,27 +407,27 @@ def main():
     build = lab.LOCAL / NAME
     build.mkdir(parents=True, exist_ok=True)
     (build / 'report.json').unlink(missing_ok=True)
-    subprocess.run(fast_bins.command('horizon-client'), cwd=lab.ROOT,
+    subprocess.run(['cargo', 'build', '--profile', 'fast', '-p', 'sunrise-game', '--bin', 'sunrise-client', *lab.VANILLA_GAME], cwd=lab.ROOT,
                    check=True, capture_output=True)
     metadata = json.loads(subprocess.check_output(['cargo', 'metadata', '--no-deps', '--format-version', '1'],
                                                   cwd=lab.ROOT, text=True))
-    binary = Path(metadata['target_directory']) / 'fast' / ('horizon-client.exe' if os.name == 'nt' else 'horizon-client')
+    binary = Path(metadata['target_directory']) / 'fast' / ('sunrise-client.exe' if os.name == 'nt' else 'sunrise-client')
     dependencies = os.pathsep.join(map(str, [jars['server'], *libraries]))
     vanilla_server = ['java', '-Xmx2g', '-Duser.timezone=UTC', '-cp', dependencies, 'net.minecraft.server.Main', 'nogui']
-    horizon_server = [binary, '--resources', lab.LOCAL / 'horizon-client/26.3', '--dedicated', '--nogui']
+    sunrise_server = [binary, '--resources', lab.RESOURCES, '--dedicated', '--nogui']
 
     all_cells = cells()
     world = generate_world(vanilla_server, build)
     vanilla = run_side('vanilla', vanilla_server, build, world, all_cells)
-    horizon = run_side('horizon', horizon_server, build, world, all_cells)
+    sunrise = run_side('sunrise', sunrise_server, build, world, all_cells)
     if noise:
         again = run_side('vanilla2', vanilla_server, build, world, all_cells)
         itself = sum(compare(a, b)[0] > 0 for a, b in zip(values(vanilla).values(), values(again).values()))
         print(f'vanilla differs from itself in {itself} of {len(all_cells)} cells')
-    lines, failed, fixed, vacuous = report(vanilla, horizon)
+    lines, failed, fixed, vacuous = report(vanilla, sunrise)
     text = '\n'.join(lines)
     (build / 'table.txt').write_text(text + '\n', encoding='utf-8')
-    (build / 'values.json').write_text(json.dumps(dict(vanilla=vanilla, horizon=horizon)), encoding='utf-8')
+    (build / 'values.json').write_text(json.dumps(dict(vanilla=vanilla, sunrise=sunrise)), encoding='utf-8')
     print(text)
     differing = [line for line in lines if ' DIFF ' in line]
     print(f'\n{len(lines) - len(differing)} of {len(lines)} cells identical to vanilla; the {len(differing)} that differ '
